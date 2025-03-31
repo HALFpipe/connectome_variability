@@ -1,7 +1,6 @@
 
 import pickle
 from pathlib import Path
-import os
 import numpy as np
 from itertools import chain
 from nilearn import datasets, plotting
@@ -64,8 +63,8 @@ def create_xarray(data, fm_version):
         {"functional_connectivity": (["cell", "iteration", "pipeline", "subject"], array)},
         coords=dict(
             cell=labels, 
-            iteration=version_labels, 
-            # other options are range(iterations) (naming=1,2,3...) or iteration_labels (naming=1_fm20, 2_fm20...)so on
+            iteration=version_labels,
+            # other options for iteration are range(iterations) (naming=1,2,3...) or iteration_labels (naming=1_fm20, 2_fm20...)so on
             pipeline=pipelines, 
             subject=subjects,
             # version=("iteration", version_labels),  # This would categorize iterations into fm20 or fm24 by creating a sub-group

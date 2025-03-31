@@ -9,8 +9,13 @@ def permute_and_compute_wasserstein(ds: xr.Dataset) -> xr.Dataset:
     Randomly shuffles the version labels (fm20, fm24) across iterations.
     Computes the Wasserstein difference between distributions with shuffled version labels.
 
+    Args:
+        ds (xr.Dataset): Original dataset containing functional connectivity data with
+        dimensions of shape (79800, 200, 14, 4) representing (subject, iteration, pipeline, subject).
+    
     Returns:
-        xr.Dataset: An xarray dataset containing Wasserstein distances for each (cell, pipeline, subject).
+        xr.Dataset: An xarray dataset containing Wasserstein distances for each (cell, pipeline, subject)
+        with permuted version labels.
     """
     subjects = ds.subject.values
     pipelines = ds.pipeline.values
@@ -22,12 +27,12 @@ def permute_and_compute_wasserstein(ds: xr.Dataset) -> xr.Dataset:
     np.random.shuffle(shuffled_labels) #shuffle in place
     permuted_ds = permuted_ds.assign_coords(iteration=shuffled_labels)  #replace with shuffled labels
 
-    # Array to store Wasserstein distances
+    # Array to store Wasserstein distances of shape (cell, pipeline, subject)
     wasserstein_array = np.zeros((num_cells, len(pipelines), len(subjects)))
 
     for subject_idx, subject in enumerate(subjects): #subjects[:1]
         for pipeline_idx, pipeline in enumerate(pipelines):
-            # Extract indices of fm20 and fm24 within the permuted dataset
+            # Extract indices of fm20 and fm24 within the PERMUTED dataset
             fm20_indices = np.where(permuted_ds.iteration.values == "fm20")[0]
             fm24_indices = np.where(permuted_ds.iteration.values == "fm24")[0]
             for cell_idx in range(num_cells):

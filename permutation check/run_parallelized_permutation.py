@@ -1,0 +1,68 @@
+import numpy as np
+import xarray as xr
+import scipy.stats
+import argparse
+import os
+from concurrent.futures import ProcessPoolExecutor
+import multiprocessing
+
+def process_subject_pipeline(args):
+    """
+    Helper function to process one subject/pipeline combination in parallel
+    """
+    cell_range, subject_idx, pipeline_idx, permuted_ds, num_cells = args
+    
+    fm20_indices = np.where(permuted_ds.iteration.values == "fm20")[0]
+    fm24_indices = np.where(permuted_ds.iteration.values == "fm24")[0]
+    
+    results = np.zeros((len(cell_range), 1))
+    
+    for i, cell_idx in enumerate(cell_range):
+        group_fm20 = permuted_ds.functional_connectivity[cell_idx, fm20_indices, pipeline_idx, subject_idx].values
+        group_fm24 = permuted_ds.functional_connectivity[cell_idx, fm24_indices, pipeline_idx, subject_idx].values
+        results[i, 0] = scipy.stats.wasserstein_distance(group_fm20, group_fm24)
+    
+    return cell_range, subject_idx, pipeline_idx, results
+
+def permute_and_compute_wasserstein(ds: xr.Dataset) -> xr.Dataset:
+    subjects = ds.subject.values
+    pipelines = ds.pipeline.values
+    num_cells = ds.functional_connectivity.shape[0]
+
+    # Permute labels
+    permuted_ds = ds.copy(deep=True)  # Deep copy to avoid modifying the original dataset
+    shuffled_labels = permuted_ds.iteration.values.copy()  # Copy original labels
+    np.random.shuffle(shuffled_labels) #shuffle in place
+    permuted_ds = permuted_ds.assign_coords(iteration=shuffled_labels)  #replace with shuffled labels
+
+    wasserstein_array = np.zeros((num_cells, len(pipelines), len(subjects)))    
+    
+    # PARALLELIZE computation using available CPUs
+    num_workers = multiprocessing.cpu_count()
+    print(f"Using {num_workers} CPU cores for parallel processing")
+    
+    tasks = []
+    for subject_idx, subject in enumerate(subjects):
+        for pipeline_idx, pipeline in enumerate(pipelines):
+            chunk_size = max(1, num_cells // num_workers)       # Split cells into chunks for parallel processing
+            for i in range(0, num_cells, chunk_size):
+                cell_range = list(range(i, min(i + chunk_size, num_cells)))
+                tasks.append((cell_range, subject_idx, pipeline_idx, permuted_ds, num_cells))
+    
+    with ProcessPoolExecutor(max_workers=num_workers) as executor:
+        results = list(executor.map(process_subject_pipeline, tasks))
+    
+    for cell_range, subject_idx, pipeline_idx, cell_results in results:
+        for i, cell_idx in enumerate(cell_range):
+            wasserstein_array[cell_idx, pipeline_idx, subject_idx] = cell_results[i, 0]
+            
+    wasserstein_ds = xr.Dataset(
+        {"wasserstein_distance": (["cell", "pipeline", "subject"], wasserstein_array)},
+        coords=dict(
+            cell=permuted_ds.cell.values,
+            pipeline=pipelines,
+            subject=subjects
+        ),
+    )
+
+    return wasserstein_ds
