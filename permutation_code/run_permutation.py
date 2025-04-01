@@ -15,19 +15,18 @@ def permute_and_compute_wasserstein(ds: xr.Dataset) -> xr.Dataset:
     
     Returns:
         xr.Dataset: An xarray dataset containing Wasserstein distances for each (cell, pipeline, subject)
-        with permuted version labels.
+        with permuted version labels. Iteration dimension disappears in this xarray.
     """
     subjects = ds.subject.values
     pipelines = ds.pipeline.values
     num_cells = ds.functional_connectivity.shape[0]
 
-    # Permute labels
+    # Permute fmrirprep version labels
     permuted_ds = ds.copy(deep=True)  # Deep copy to avoid modifying the original dataset
     shuffled_labels = permuted_ds.iteration.values.copy()  # Copy original labels
     np.random.shuffle(shuffled_labels) #shuffle in place
     permuted_ds = permuted_ds.assign_coords(iteration=shuffled_labels)  #replace with shuffled labels
 
-    # Array to store Wasserstein distances of shape (cell, pipeline, subject)
     wasserstein_array = np.zeros((num_cells, len(pipelines), len(subjects)))
 
     for subject_idx, subject in enumerate(subjects): #subjects[:1]
@@ -54,12 +53,13 @@ def permute_and_compute_wasserstein(ds: xr.Dataset) -> xr.Dataset:
 
 
 if __name__ == "__main__":
-    # Parse SLURM array task ID
     parser = argparse.ArgumentParser()
+    parser.add_argument("--job_id", type=int, required=True, help="SLURM job ID")
     parser.add_argument("--task_id", type=int, required=True, help="SLURM array task ID")
     parser.add_argument("--input_file", type=str, required=True, help="Path to the input NetCDF dataset")
     parser.add_argument("--output_dir", type=str, required=True, help="Directory to save output files")
     args = parser.parse_args()
+    job_id = args.job_id
     task_id = args.task_id
     input_file = args.input_file
     output_dir = args.output_dir
@@ -69,7 +69,7 @@ if __name__ == "__main__":
 
     os.makedirs(output_dir, exist_ok=True)
 
-    output_file = os.path.join(output_dir, f"permutation_{task_id}.nc")
+    output_file = os.path.join(output_dir, f"permutation_{job_id}_{task_id}.nc")
     wasserstein_ds.to_netcdf(output_file, engine="netcdf4")
 
     print(f"Saved permutation results to {output_file}")
