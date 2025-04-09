@@ -25,7 +25,7 @@ def permute_and_compute_wasserstein(ds: xr.Dataset) -> xr.Dataset:
     permuted_ds = ds.copy(deep=True)  # Deep copy to avoid modifying the original dataset
     shuffled_labels = permuted_ds.iteration.values.copy()  # Copy original labels
     np.random.shuffle(shuffled_labels) #shuffle in place
-    permuted_ds = permuted_ds.assign_coords(iteration=shuffled_labels)  #replace with shuffled labels
+    permuted_ds = permuted_ds.assign_coords(iteration=shuffled_labels)  # Replace with shuffled labels
 
     wasserstein_array = np.zeros((num_cells, len(pipelines), len(subjects)))
 
