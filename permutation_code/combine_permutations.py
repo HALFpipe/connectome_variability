@@ -33,6 +33,9 @@ def combine_permutation_results(permutation_dir, output_file):
             subject=ds_first.subject.values
         ),
     )
+
+    ## include the original wassertain distances into this dataset. Label the first one
+    #  as the original. 
     
     permutations_combined.to_netcdf(output_file)
     print(f"Combined permutation results saved to {output_file}")
