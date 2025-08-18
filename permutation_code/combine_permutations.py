@@ -39,6 +39,12 @@ def combine_permutation_results(permutation_dir, output_file):
         ),
     )
 
+<<<<<<< HEAD
+=======
+    ## include the original wassertain distances into this dataset. Label the first one
+    #  as the original. 
+    
+>>>>>>> fe34163 (Add OHBM files and plot_brain.py)
     permutations_combined.to_netcdf(output_file)
     print(f"Combined permutation results saved to {output_file}")
 
