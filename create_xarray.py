@@ -16,7 +16,55 @@ import pandas as pd
 import netCDF4
 
 
-def create_xarray(data, fm_version):
+
+def create_xarray(data):
+    subjects = sorted(data.keys())
+    pipelines = sorted(set(chain.from_iterable(d.keys() for d in data.values())))
+    iterations = min(len(b) for a in data.values() for b in a.values())
+    (k,) = set(
+        chain.from_iterable(c.shape for a in data.values() for b in a.values() for c in b)
+    )
+
+    arrays = []
+
+    schaefer_atlas = datasets.fetch_atlas_schaefer_2018(
+    n_rois=400, yeo_networks=7, resolution_mm=1
+    )
+    schaefer_atlas_labels = list(map(bytes.decode, schaefer_atlas["labels"]))
+    
+    indices = np.tril_indices(k, -1)
+    labels = np.array(
+        [
+            f"{schaefer_atlas_labels[i]}, {schaefer_atlas_labels[j]}"
+            for i, j in zip(*indices)
+        ]
+    )
+    labels
+
+    for subject in subjects:
+        subject_arrays = []
+        for pipeline in pipelines:
+            array = np.dstack(data[subject][pipeline])[
+                *indices, :iterations, np.newaxis, np.newaxis
+            ]
+            subject_arrays.append(array)
+        subject_array = np.concatenate(subject_arrays, axis=2)
+        arrays.append(subject_array)
+    
+    array = np.concatenate(arrays, axis=3)
+
+    ds = xr.Dataset(
+        {"functional_connectivity": (["cell", "iteration", "pipeline", "subject"], array)},
+        coords=dict(
+            cell=labels, iteration=range(iterations), pipeline=pipelines, subject=subjects
+        ),
+    )
+
+    return ds
+
+# Needs a refactor
+
+def create_xarray_combined(data, fm_version):
     subjects = sorted(data.keys())
     pipelines = sorted(set(chain.from_iterable(d.keys() for d in data.values())))
     iterations = min(len(b) for a in data.values() for b in a.values())
@@ -74,10 +122,10 @@ def create_xarray(data, fm_version):
 
 
 
-## how to run:
+# ## how to run:
 # data_fm20 = pickle.load(open('fm20_feature-matrices.pkl', 'rb'))
-# data_fm24 = pickle.load(open('fm24_feature-matrices.pkl', 'rb'))
-# ds_fm20 = create_xarray(data_fm20, "fm20")
-# ds_fm24 = create_xarray(data_fm24, "fm24")
-# ds_combined = xr.concat([ds_fm20, ds_fm24], dim="iteration") # Merge datasets along the 'iteration' dimension
+# data_fm25 = pickle.load(open('fm25_feature-matrices.pkl', 'rb'))
+# ds_fm20 = create_xarray_combined(data_fm20, "fm20")
+# ds_fm25 = create_xarray_combined(data_fm25, "fm25")
+# ds_combined = xr.concat([ds_fm20, ds_fm25], dim="iteration") # Merge datasets along the 'iteration' dimension
 # ds_combined.to_netcdf("ds_combined.nc", engine="netcdf4")

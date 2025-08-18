@@ -3,12 +3,18 @@
 #SBATCH --job-name=1000_permutations
 #SBATCH --output=permutation_%A_%a.out # logs/permutation_%A_%a.out
 #SBATCH --time=0-0:35:00    #? review 
+<<<<<<< HEAD
 
 # Request half a node
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=64
 #SBATCH --mem=120G
 
+=======
+#SBATCH --ntasks=1  
+#SBATCH --cpus-per-task=60  #? review 
+#SBATCH --mem=20G           #? review 
+>>>>>>> fe34163 (Add OHBM files and plot_brain.py)
 #SBATCH --array=1-5    #1-100  # Runs 100 independent jobs
 #SBATCH --partition=genoa
 
