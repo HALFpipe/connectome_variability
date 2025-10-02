@@ -6,6 +6,7 @@ __pycache__/
 visualize.ipynb
 100iterations*
 100iterations_extracted
+plots_*/
 
 data/
 figures/
