@@ -85,6 +85,12 @@ def calculate_iqr_values(pipeline_index: int, subject_index: int, ds: xr.Dataset
     q3 = np.nanpercentile(data_subset, 75, axis=1)
     return q3 - q1  # shape: (k*(k-1)/2,)
 
+
+def slugify(s: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "_", str(s)).strip("_").lower()
+
+
+
 def make_iqr_array(pipeline_index: int, subject_index: int, ds: xr.Dataset, symmetric: bool = False):
     k=400
     iqr_values = calculate_iqr_values(pipeline_index, subject_index, ds)
@@ -95,5 +101,12 @@ def make_iqr_array(pipeline_index: int, subject_index: int, ds: xr.Dataset, symm
         arr = arr + arr.T  # mirror to upper triangle; diagonal stays NaN
     return arr
 
-def slugify(s: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_-]+", "_", str(s)).strip("_").lower()
+def average_iqr_for_pipeline(pipeline_index: int, subject_index: int, ds: xr.Dataset) -> float:
+    """Mean of lower-triangle IQR values for a pipeline/subject."""
+    mat = make_iqr_array(pipeline_index, subject_index, ds, symmetric=False)
+    lt = np.tril_indices_from(mat, k=-1)
+    vals = mat[lt]
+    vals = vals[~np.isnan(vals)]
+    if vals.size == 0:
+        return np.nan
+    return float(np.nanmean(vals))
