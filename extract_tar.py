@@ -135,7 +135,7 @@ def fetch_schaefer_labels(n_rois: int = 400) -> list[str]:
     schaefer_atlas = datasets.fetch_atlas_schaefer_2018(n_rois=n_rois, yeo_networks=7, resolution_mm=1)
     labels = schaefer_atlas["labels"]
     # Handle both bytes and str labels (varies by nilearn version)
-    if labels and isinstance(labels[0], bytes):
+    if len(labels) > 0 and isinstance(labels[0], bytes):
         labels = [label.decode() for label in labels]
     return [label.removeprefix("7Networks_") for label in labels] # remove this part as it clutters the labels
 

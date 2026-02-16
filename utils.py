@@ -80,10 +80,16 @@ def load_fm20(filepath="ds_fm20.nc"):
 
 def calculate_iqr_values(pipeline_index: int, subject_index: int, ds: xr.Dataset):
     """Calculate IQR values for all cells for a given pipeline/subject."""
-    data_subset = ds.functional_connectivity[:, :, pipeline_index, subject_index]
-    q1 = np.nanpercentile(data_subset, 25, axis=1)
-    q3 = np.nanpercentile(data_subset, 75, axis=1)
-    return q3 - q1  # shape: (k*(k-1)/2,)
+    data_subset = ds.functional_connectivity.isel(pipeline=pipeline_index, subject=subject_index)
+    q1 = np.nanpercentile(data_subset.values, 25, axis=data_subset.dims.index("iteration"))
+    q3 = np.nanpercentile(data_subset.values, 75, axis=data_subset.dims.index("iteration"))
+    return q3 - q1  # shape: (n_cells,)
+
+
+def calculate_std_values(pipeline_index: int, subject_index: int, ds: xr.Dataset):
+    """Calculate standard deviation values for all cells for a given pipeline/subject."""
+    data_subset = ds.functional_connectivity.isel(pipeline=pipeline_index, subject=subject_index)
+    return np.nanstd(data_subset.values, axis=data_subset.dims.index("iteration"))  # shape: (n_cells,)
 
 
 def slugify(s: str) -> str:
@@ -91,15 +97,49 @@ def slugify(s: str) -> str:
 
 
 
-def make_iqr_array(pipeline_index: int, subject_index: int, ds: xr.Dataset, symmetric: bool = False):
-    k=400
-    iqr_values = calculate_iqr_values(pipeline_index, subject_index, ds)
+def make_variability_array(pipeline_index: int, subject_index: int, ds: xr.Dataset, metric: str = "iqr"):
+    """
+    Create k x k array from variability values (IQR or standard deviation).
+    """
+    k = 400 # ? not good for combined
+    metric = metric.lower()
+
+    if metric == "iqr":
+        values = calculate_iqr_values(pipeline_index, subject_index, ds)
+    elif metric == "std":
+        values = calculate_std_values(pipeline_index, subject_index, ds)
+    else:
+        raise ValueError(f"Unsupported metric '{metric}'. Must be 'iqr' or 'std'.")
+
     arr = np.full((k, k), np.nan)
     tril = np.tril_indices(k, -1)
-    arr[tril] = iqr_values
-    if symmetric:
-        arr = arr + arr.T  # mirror to upper triangle; diagonal stays NaN
+    arr[tril] = values
+
     return arr
+
+def compute_variability_values(pipeline_index: int, subject_index: int, ds: xr.Dataset, metric: str = "iqr"):
+    """
+    Compute per-edge variability values directly, without constructing a matrix.
+
+    This is more efficient than make_variability_array when you only need the
+    1D vector of edge-level statistics (e.g., for computing averages or building
+    DataFrames). The dataset already stores edges as the lower triangle, so
+    reconstructing the 400x400 matrix and extracting the triangle again is
+    unnecessary overhead.
+
+    Returns
+    -------
+    np.ndarray
+        1D array of variability values (one per edge/cell).
+    """
+    metric = metric.lower()
+    if metric == "iqr":
+        return calculate_iqr_values(pipeline_index, subject_index, ds)
+    elif metric == "std":
+        return calculate_std_values(pipeline_index, subject_index, ds)
+    else:
+        raise ValueError(f"Unsupported metric '{metric}'. Must be 'iqr' or 'std'.")
+
 
 def average_iqr_for_pipeline(pipeline_index: int, subject_index: int, ds: xr.Dataset) -> float:
     """Mean of lower-triangle IQR values for a pipeline/subject."""
