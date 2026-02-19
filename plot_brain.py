@@ -4,7 +4,7 @@ import numpy as np
 import nibabel as nib
 from nilearn import datasets
 from nilearn.plotting import plot_stat_map
-from create_xarray import create_xarray
+from utils import create_xarray
 
 
 atlas = datasets.fetch_atlas_schaefer_2018(
@@ -23,8 +23,8 @@ p_idx = list(ds_fm25.pipeline.values).index("icaAroma")
 # p_idx = 3 # alternative without using name
 subject_index = 0
 
-subset = ds_fm25.functional_connectivity[:, :, p_idx, subject_index]
-std_values = np.nanstd(subset, axis=1, ddof=1)
+subset = ds_fm25.functional_connectivity.isel(pipeline=p_idx, subject=subject_index)
+std_values = subset.std(dim="iteration", ddof=1).values # skip nans by default with float dtypes
 
 k = 400
 

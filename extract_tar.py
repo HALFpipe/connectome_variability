@@ -5,9 +5,8 @@ Extract correlation matrices from tar.zst archives and create xarray Dataset
 with Schaefer 400 ROI atlas labels. It processes multiple tar files in parallel and
 slectively reads only the correlation matrix files.
 
-Example usage:
-    python extract_tar.py --input-dir data/ --output ds_fm25.nc --workers 4
-    python extract_tar.py --input-dir data/ --output ds_fm25.nc --version-label fm25
+Usage:
+    python extract_tar.py --input-dir 100iterations_fmriprep25.2.3/ --output ds_fm25_2.nc --workers 4
 """
 
 from __future__ import annotations
@@ -23,42 +22,24 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from itertools import chain
 from pathlib import Path
 import numpy as np
-import xarray as xr
 import zstandard as zstd
-from nilearn import datasets
+from utils import create_xarray
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(
+    p = argparse.ArgumentParser(
         description="Extract correlation matrices from tar.zst archives to xarray Dataset.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter, epilog=__doc__,
     )
-    parser.add_argument(
-        "--input-dir",
-        type=Path,
-        default=Path("data/"),
-        help="Directory containing tar.zst files (default: data/)",
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        required=True,
-        help="Output NetCDF filename",
-    )
-    parser.add_argument(
-        "--version-label",
-        type=str,
-        default=None,
-        help="Version label for iterations, e.g., 'fm20' or 'fm25' (optional)",
-    )
-    parser.add_argument(
-        "--workers",
-        type=int,
-        default=os.cpu_count(),
-        help=f"Number of parallel workers (default: {os.cpu_count()})",
-    )
-    return parser.parse_args()
+    p.add_argument("--input-dir", type=Path, default=Path("data/"),
+                    help="Directory containing tar.zst files (default: data/)")
+    p.add_argument("--output", type=Path, required=True,
+                    help="Output NetCDF filename")
+    p.add_argument("--version-label", default=None,
+                    help="Version label for iterations, e.g., 'fm20' or 'fm25' (optional)")
+    p.add_argument("--workers", type=int, default=os.cpu_count(),
+                    help=f"Number of parallel workers (default: {os.cpu_count()})")
+    return p.parse_args()
 
 
 def extract_subject_id(filename: str) -> str:
@@ -131,88 +112,6 @@ def process_tar_file(tar_path: Path) -> tuple[str, dict[str, list[np.ndarray]]]:
     return subject_id, dict(matrices)
 
 
-def fetch_schaefer_labels(n_rois: int = 400) -> list[str]:
-    schaefer_atlas = datasets.fetch_atlas_schaefer_2018(n_rois=n_rois, yeo_networks=7, resolution_mm=1)
-    labels = schaefer_atlas["labels"]
-    # Handle both bytes and str labels (varies by nilearn version)
-    if len(labels) > 0 and isinstance(labels[0], bytes):
-        labels = [label.decode() for label in labels]
-    return [label.removeprefix("7Networks_") for label in labels] # remove this part as it clutters the labels
-
-
-def create_edge_labels(atlas_labels: list[str], matrix_size: int) -> np.ndarray:
-    """
-    Create lower triangular edge labels from atlas ROI labels.
-    Returns an array of edge labels in format "ROI_i, ROI_j"
-    """
-    indices = np.tril_indices(matrix_size, -1)
-    labels = np.array([f"{atlas_labels[i]}, {atlas_labels[j]}" for i, j in zip(*indices)])
-    return labels
-
-
-def create_xarray_dataset(
-    data: dict[str, dict[str, list[np.ndarray]]],
-    version_label: str | None = None,
-) -> xr.Dataset:
-    """
-    Create xarray Dataset from extracted matrices.
-
-    Args:
-        data: Nested dict mapping subject_id -> pipeline -> list of matrices
-        version_label: Optional version label for iterations (e.g., 'fm20')
-
-    Returns:
-        xarray Dataset with dimensions [cell, iteration, pipeline, subject]
-    """
-    subjects = sorted(data.keys())
-    pipelines = sorted(set(chain.from_iterable(d.keys() for d in data.values())))
-    iterations = min(len(b) for a in data.values() for b in a.values())
-    matrix_sizes = set(
-        c.shape[0] for a in data.values() for b in a.values() for c in b
-    )
-
-    if len(matrix_sizes) != 1:
-        raise ValueError(f"Inconsistent matrix sizes found: {matrix_sizes}")
-    matrix_size = matrix_sizes.pop()
-
-    atlas_labels = fetch_schaefer_labels(n_rois=matrix_size)
-    edge_labels = create_edge_labels(atlas_labels, matrix_size)
-    indices = np.tril_indices(matrix_size, -1)     # Get lower triangular indices
-
-    arrays = []
-    for subject in subjects:
-        subject_arrays = []
-        for pipeline in pipelines:
-            # Stack matrices and extract lower triangular elements
-            stacked = np.dstack(data[subject][pipeline])
-            # Extract lower triangular elements
-            # Shape: (n_edges, iterations, 1, 1) for concatenation
-            lower_tri = stacked[indices[0], indices[1], :iterations]
-            array = lower_tri[:, :, np.newaxis, np.newaxis]
-            subject_arrays.append(array)
-        subject_array = np.concatenate(subject_arrays, axis=2)   # Concatenate across pipelines
-        arrays.append(subject_array)
-    array = np.concatenate(arrays, axis=3) #    # Concatenate across subjects
-    
-    # Create iteration coordinate values
-    if version_label:
-        iteration_coords = np.array([version_label] * iterations)
-    else:
-        iteration_coords = np.arange(iterations)
-
-    ds = xr.Dataset(
-        {"functional_connectivity": (["cell", "iteration", "pipeline", "subject"], array)},
-        coords={
-            "cell": edge_labels,
-            "iteration": iteration_coords,
-            "pipeline": pipelines,
-            "subject": subjects,
-        },
-    )
-
-    return ds
-
-
 def main():
 
     args = parse_args()
@@ -248,7 +147,7 @@ def main():
         print("Error: No data extracted from any files", file=sys.stderr)
         sys.exit(1)
 
-    # Convert defaultdict to regular dict for create_xarray_dataset
+    # Convert defaultdict to regular dict for create_xarray
     data = {subj: dict(pipelines) for subj, pipelines in all_data.items()}
 
     subjects = sorted(data.keys())
@@ -266,7 +165,7 @@ def main():
         print(f"    {subj}: {pipe_counts}")
 
     print(f"\nCreating xarray Dataset...")
-    ds = create_xarray_dataset(data, version_label=args.version_label)
+    ds = create_xarray(data, version_label=args.version_label)
 
     print(f"Dataset dimensions: {dict(ds.sizes)}")
     print(f"Dataset coordinates:")

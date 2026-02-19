@@ -3,17 +3,14 @@ from itertools import chain
 import plotly.express as px
 from dash import Dash, dcc, html
 from dash.dependencies import Input, Output
-from create_xarray import create_xarray
+from utils import create_xarray
 
 # conda activate jupyter_stats
 
 def make_std_array(ds, pipeline_index, subject_index):
     # get all cells × iterations for this pipeline+subject
-    data = ds.functional_connectivity.sel(
-        pipeline=ds.pipeline[pipeline_index],
-        subject=ds.subject[subject_index]
-    ).values  # shape (n_cells, n_iterations)
-    stds = np.nanstd(data, axis=1, ddof=1)
+    subset = ds.functional_connectivity.isel(pipeline=pipeline_index, subject=subject_index)
+    stds = subset.std(dim="iteration", ddof=1).values
     k = int((1 + np.sqrt(1 + 8*stds.shape[0]))/2)
     mat = np.full((k, k), np.nan)
     tril = np.tril_indices(k, -1)
@@ -21,7 +18,7 @@ def make_std_array(ds, pipeline_index, subject_index):
     return mat
 
 data_fm24 = pickle.load(open('data/fm25_feature-matrices.pkl','rb'))
-ds_fm24   = create_xarray(data_fm24, "fm25")
+ds_fm24   = create_xarray(data_fm24, version_label="fm25")
 
 # precompute the tril mapping once
 k = int((1 + np.sqrt(1 + 8*ds_fm24.sizes['cell']))/2)

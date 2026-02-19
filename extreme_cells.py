@@ -28,7 +28,7 @@ def find_extreme_iqr_cells(pipeline_index=0, subject_index=0, n_samples=6000):
     # Filter candidates by checking actual data length for each cell
     #todo: why do some cells few data points?
     def has_enough_data(cell_idx):
-        cell_data = ds_fm25.functional_connectivity[cell_idx, :, pipeline_index, subject_index].values
+        cell_data = ds_fm25.functional_connectivity.isel(cell=cell_idx, pipeline=pipeline_index, subject=subject_index).values
         non_nan_count = np.sum(~np.isnan(cell_data))
         return non_nan_count >= 90  # Require at least 50 data points
     
@@ -48,8 +48,8 @@ def find_extreme_iqr_cells(pipeline_index=0, subject_index=0, n_samples=6000):
     low_iqr_cell = rng.choice(low_candidates)
     high_iqr_cell = rng.choice(high_candidates)
     
-    low_cell_raw_data = ds_fm25.functional_connectivity[low_iqr_cell, :, pipeline_index, subject_index].values
-    high_cell_raw_data = ds_fm25.functional_connectivity[high_iqr_cell, :, pipeline_index, subject_index].values
+    low_cell_raw_data = ds_fm25.functional_connectivity.isel(cell=low_iqr_cell, pipeline=pipeline_index, subject=subject_index).values
+    high_cell_raw_data = ds_fm25.functional_connectivity.isel(cell=high_iqr_cell, pipeline=pipeline_index, subject=subject_index).values
     low_data_count = np.sum(~np.isnan(low_cell_raw_data))
     high_data_count = np.sum(~np.isnan(high_cell_raw_data))
     low_clean_data = low_cell_raw_data[~np.isnan(low_cell_raw_data)]
@@ -76,8 +76,8 @@ def plot_extreme_iqr_distributions(pipeline_index=0, subject_index=0, figsize=(1
     """
     extreme_info = find_extreme_iqr_cells(pipeline_index, subject_index)
     
-    low_cell_data = ds_fm25.functional_connectivity[extreme_info['low_iqr_cell'], :, pipeline_index, subject_index].values
-    high_cell_data = ds_fm25.functional_connectivity[extreme_info['high_iqr_cell'], :, pipeline_index, subject_index].values
+    low_cell_data = ds_fm25.functional_connectivity.isel(cell=extreme_info['low_iqr_cell'], pipeline=pipeline_index, subject=subject_index).values
+    high_cell_data = ds_fm25.functional_connectivity.isel(cell=extreme_info['high_iqr_cell'], pipeline=pipeline_index, subject=subject_index).values
     
     low_cell_data = low_cell_data[~np.isnan(low_cell_data)] #Remove NaNs
     high_cell_data = high_cell_data[~np.isnan(high_cell_data)]

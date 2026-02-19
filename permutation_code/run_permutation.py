@@ -19,7 +19,7 @@ def permute_and_compute_wasserstein(ds: xr.Dataset) -> xr.Dataset:
     """
     subjects = ds.subject.values
     pipelines = ds.pipeline.values
-    num_cells = ds.functional_connectivity.shape[0]
+    num_cells = ds.sizes["cell"]
 
     # Permute fmrirprep version labels
     permuted_ds = ds.copy(deep=True)  # Deep copy to avoid modifying the original dataset
@@ -35,8 +35,9 @@ def permute_and_compute_wasserstein(ds: xr.Dataset) -> xr.Dataset:
             fm20_indices = np.where(permuted_ds.iteration.values == "fm20")[0]
             fm24_indices = np.where(permuted_ds.iteration.values == "fm24")[0]
             for cell_idx in range(num_cells):
-                group_fm20 = permuted_ds.functional_connectivity[cell_idx, fm20_indices, pipeline_idx, subject_idx].values
-                group_fm24 = permuted_ds.functional_connectivity[cell_idx, fm24_indices, pipeline_idx, subject_idx].values
+                fc_slice = permuted_ds.functional_connectivity.isel(cell=cell_idx, pipeline=pipeline_idx, subject=subject_idx)
+                group_fm20 = fc_slice.isel(iteration=fm20_indices).values
+                group_fm24 = fc_slice.isel(iteration=fm24_indices).values
 
                 wasserstein_array[cell_idx, pipeline_idx, subject_idx] = scipy.stats.wasserstein_distance(group_fm20, group_fm24)
 

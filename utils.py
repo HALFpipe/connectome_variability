@@ -1,6 +1,8 @@
 import numpy as np
 import re
 import xarray as xr
+from itertools import chain
+from nilearn import datasets
 
 
 def load_fm25(filepath="ds_fm25.nc"):
@@ -97,40 +99,11 @@ def slugify(s: str) -> str:
 
 
 
-def make_variability_array(pipeline_index: int, subject_index: int, ds: xr.Dataset, metric: str = "iqr"):
-    """
-    Create k x k array from variability values (IQR or standard deviation).
-    """
-    k = 400 # ? not good for combined
-    metric = metric.lower()
-
-    if metric == "iqr":
-        values = calculate_iqr_values(pipeline_index, subject_index, ds)
-    elif metric == "std":
-        values = calculate_std_values(pipeline_index, subject_index, ds)
-    else:
-        raise ValueError(f"Unsupported metric '{metric}'. Must be 'iqr' or 'std'.")
-
-    arr = np.full((k, k), np.nan)
-    tril = np.tril_indices(k, -1)
-    arr[tril] = values
-
-    return arr
-
 def compute_variability_values(pipeline_index: int, subject_index: int, ds: xr.Dataset, metric: str = "iqr"):
-    """
-    Compute per-edge variability values directly, without constructing a matrix.
-
-    This is more efficient than make_variability_array when you only need the
-    1D vector of edge-level statistics (e.g., for computing averages or building
-    DataFrames). The dataset already stores edges as the lower triangle, so
-    reconstructing the 400x400 matrix and extracting the triangle again is
-    unnecessary overhead.
-
-    Returns
-    -------
-    np.ndarray
-        1D array of variability values (one per edge/cell).
+    """Compute per-edge variability values directly, without constructing a matrix.
+    More efficient than make_variability_array when you only need the 1D vector
+    of edge-level statistics. The dataset already stores edges as the lower
+    triangle, so reconstructing the 434x434 matrix is unnecessary overhead.
     """
     metric = metric.lower()
     if metric == "iqr":
@@ -141,12 +114,94 @@ def compute_variability_values(pipeline_index: int, subject_index: int, ds: xr.D
         raise ValueError(f"Unsupported metric '{metric}'. Must be 'iqr' or 'std'.")
 
 
+def make_variability_array(pipeline_index: int, subject_index: int, ds: xr.Dataset, metric: str = "iqr"):
+    """Create k x k array from variability values (IQR or standard deviation)."""
+    k = 434 #TODO: this wont work with 4 subject bc they have a 400x400 atlas
+    values = compute_variability_values(pipeline_index, subject_index, ds, metric=metric)
+    arr = np.full((k, k), np.nan)
+    tril = np.tril_indices(k, -1)
+    arr[tril] = values
+    return arr
+
+
 def average_iqr_for_pipeline(pipeline_index: int, subject_index: int, ds: xr.Dataset) -> float:
     """Mean of lower-triangle IQR values for a pipeline/subject."""
-    mat = make_iqr_array(pipeline_index, subject_index, ds, symmetric=False)
-    lt = np.tril_indices_from(mat, k=-1)
-    vals = mat[lt]
+    vals = compute_variability_values(pipeline_index, subject_index, ds, metric="iqr")
     vals = vals[~np.isnan(vals)]
     if vals.size == 0:
         return np.nan
     return float(np.nanmean(vals))
+
+
+
+def create_xarray(
+    data: dict[str, dict[str, list[np.ndarray]]],
+    version_label: str | None = None,
+) -> xr.Dataset:
+    """
+    Create xarray Dataset from extracted correlation matrices.
+
+    Args:
+        data: Nested dict mapping subject_id -> pipeline -> list of matrices
+        version_label: Optional version label for iterations (e.g., 'fm20')
+
+    Returns:
+        xarray Dataset with dimensions [subject, pipeline, iteration, cell]
+    """
+    subjects = sorted(data.keys())
+    pipelines = sorted(set(chain.from_iterable(d.keys() for d in data.values())))
+    iterations = min(len(b) for a in data.values() for b in a.values())
+    matrix_sizes = set(
+        c.shape[0] for a in data.values() for b in a.values() for c in b
+    )
+
+    if len(matrix_sizes) != 1:
+        raise ValueError(f"Inconsistent matrix sizes found: {matrix_sizes}")
+    matrix_size = matrix_sizes.pop()
+
+    # Fetch atlas labels
+    schaefer_atlas = datasets.fetch_atlas_schaefer_2018(
+        n_rois=matrix_size, yeo_networks=7, resolution_mm=1
+    )
+    atlas_labels = schaefer_atlas["labels"]
+    if len(atlas_labels) > 0 and isinstance(atlas_labels[0], bytes):
+        atlas_labels = [label.decode() for label in atlas_labels]
+    atlas_labels = [label.removeprefix("7Networks_") for label in atlas_labels]
+
+    # Create edge labels from lower triangular indices
+    indices = np.tril_indices(matrix_size, -1)
+    edge_labels = np.array(
+        [f"{atlas_labels[i]}, {atlas_labels[j]}" for i, j in zip(*indices)]
+    )
+
+    arrays = []
+    for subject in subjects:
+        subject_arrays = []
+        for pipeline in pipelines:
+            stacked = np.dstack(data[subject][pipeline])
+            lower_tri = stacked[indices[0], indices[1], :iterations]
+            array = lower_tri[:, :, np.newaxis, np.newaxis]
+            subject_arrays.append(array)
+        subject_array = np.concatenate(subject_arrays, axis=2)
+        arrays.append(subject_array)
+    array = np.concatenate(arrays, axis=3)
+
+    # Transpose from (cell, iteration, pipeline, subject) to (subject, pipeline, iteration, cell)
+    array = array.transpose(3, 2, 1, 0)
+
+    if version_label:
+        iteration_coords = np.array([version_label] * iterations)
+    else:
+        iteration_coords = np.arange(iterations)
+
+    ds = xr.Dataset(
+        {"functional_connectivity": (["subject", "pipeline", "iteration", "cell"], array)},
+        coords={
+            "subject": subjects,
+            "pipeline": pipelines,
+            "iteration": iteration_coords,
+            "cell": edge_labels,
+        },
+    )
+
+    return ds
