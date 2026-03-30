@@ -30,6 +30,7 @@ import pandas as pd
 import seaborn as sns
 import xarray as xr
 from matplotlib.colors import LinearSegmentedColormap, Normalize
+from matplotlib.patches import Patch
 
 from utils import compute_variability_values, slugify
 
@@ -69,8 +70,10 @@ def _compute_one_subject(subject_index, subject, pipelines, ds, metric):
         with warnings.catch_warnings():
             # we expect some slices to have all nans because of the minimum brain coverage
             warnings.filterwarnings("ignore", message="All-NaN slice", category=RuntimeWarning)
-            values = compute_variability_values(p_idx, subject_index, ds, metric=metric)
-        values = values[~np.isnan(values)]
+            all_values = compute_variability_values(p_idx, subject_index, ds, metric=metric)
+
+        valid = ~np.isnan(all_values)
+        values = all_values[valid]
 
         if values.size == 0:
             continue
@@ -81,11 +84,19 @@ def _compute_one_subject(subject_index, subject, pipelines, ds, metric):
             avg_column: float(np.mean(values)),
         })
 
-        # Build edge-level rows with array broadcast instead of per-value dicts
+        # Mean r across iterations for the same subject/pipeline (used by plot_r_exploratory)
+        data_slice = ds.functional_connectivity.isel(pipeline=p_idx, subject=subject_index)
+        iter_axis = data_slice.dims.index("iteration")
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", message="Mean of empty slice", category=RuntimeWarning)
+            mean_r_vals = np.nanmean(data_slice.values, axis=iter_axis)[valid]
+
         n = values.size
         chunk = pd.DataFrame({
             "subject": np.full(n, subject),
             "pipeline": np.full(n, pipeline),
+            "cell_idx": np.where(valid)[0],
+            "mean_r": mean_r_vals,
             "value": values,
         })
         data_chunks.append(chunk)
@@ -292,9 +303,10 @@ def plot_ranks(
         )
         ax.set_title("")
         ax.set_ylabel("")
-        xlim = 0.8 if metric == "iqr" else 0.6
+        xlim = 2 # IQR
         ax.set_xlim(0, xlim)
-        ax.set_xticks(np.arange(0, xlim + 0.1, 0.1))
+        tick_step = 0.2 if xlim >= 1.5 else 0.1
+        ax.set_xticks(np.arange(0, xlim + tick_step / 2, tick_step))
 
     g.set_titles(template="")
     g.set_axis_labels(metric_short, "")
@@ -312,6 +324,344 @@ def plot_ranks(
     print(f"Saved {metric_short} distribution plot: {output_path}")
 
     return g
+
+
+# ---------------------------------------------------------------------------
+# Overlay plot: two groups on the same ridgeline
+# ---------------------------------------------------------------------------
+
+GROUP_COLORS = {
+    "AD": "#d62728",   # muted red
+    "HC": "#1f77b4",   # muted blue
+}
+
+
+def plot_ranks_overlay(
+    group_avgs: dict[str, pd.DataFrame],
+    group_data: dict[str, pd.DataFrame],
+    metric: str = "iqr",
+    dataset_name: str = "dataset",
+    output_dir: str | Path = "plots",
+    group_colors: dict[str, str] | None = None,
+    xlim: float = 1.0,
+):
+    """Ridgeline plot with two group KDEs overlaid per pipeline row.
+
+    Parameters
+    ----------
+    group_avgs : dict[str, DataFrame]
+        Mapping from group label (e.g. ``"AD"``, ``"HC"``) to the
+        ``all_avgs_df`` dataframe for that group.  Each dataframe must
+        contain columns ``[subject, pipeline, avg_{metric}]``.
+    group_data : dict[str, DataFrame]
+        Mapping from group label to the ``all_data_df`` dataframe for
+        that group.  Each dataframe must contain columns
+        ``[subject, pipeline, value]``.
+    metric : str
+        ``"iqr"`` or ``"std"``.
+    dataset_name : str
+        Used in the title and output filename.
+    output_dir : str or Path
+        Directory where the plot PNG will be saved.
+    group_colors : dict[str, str] or None
+        Mapping from group label to a matplotlib colour string.
+        Defaults to red for AD and blue for HC.
+    xlim : float
+        Upper x-axis limit for all rows (default 1.0).
+
+    Returns
+    -------
+    matplotlib.Figure or None
+    """
+    metric = _validate_metric(metric)
+    metric_short = _metric_short_name(metric)
+    avg_column = f"avg_{metric}"
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    if group_colors is None:
+        group_colors = GROUP_COLORS
+
+    group_labels = sorted(group_avgs.keys())
+
+    # --- Compute the overall (pooled) average IQR per pipeline for ordering ---
+    pooled_avgs_parts = []
+    for label in group_labels:
+        avgs = group_avgs[label]
+        pooled_avgs_parts.append(
+            avgs.groupby("pipeline", as_index=False)[avg_column].mean()
+        )
+    pooled_avgs = pd.concat(pooled_avgs_parts, ignore_index=True)
+    pipeline_order = (
+        pooled_avgs.groupby("pipeline")[avg_column]
+        .mean()
+        .sort_values(ascending=True)
+    )
+
+    # --- Build figure manually (FacetGrid does not natively handle overlays) ---
+    n_pipelines = len(pipeline_order)
+    row_height = 0.6
+    fig_width = 14
+    fig_height = n_pipelines * row_height + 1.5  # extra space for title and legend
+
+    _configure_plot_style()
+    fig, axes = plt.subplots(
+        nrows=n_pipelines, ncols=1,
+        figsize=(fig_width, fig_height),
+        sharex=True, sharey=False,
+    )
+    if n_pipelines == 1:
+        axes = [axes]
+
+    subject_counts = {
+        label: group_avgs[label]["subject"].nunique() for label in group_labels
+    }
+    counts_str = ", ".join(
+        f"{label}: {subject_counts[label]}" for label in group_labels
+    )
+    display_name = dataset_name.replace("_", " ").title()
+    plot_title = (
+        f"{display_name} - {metric_short} Distributions Overlay "
+        f"({counts_str})"
+    )
+
+    for ax, pipeline in zip(axes, pipeline_order.index):
+        for label in group_labels:
+            data_df = group_data[label]
+            dat = data_df.loc[data_df["pipeline"] == pipeline, "value"]
+            if dat.empty:
+                continue
+            color = group_colors.get(label, "gray")
+            sns.kdeplot(
+                x=dat, ax=ax, fill=True, linewidth=1.2,
+                bw_adjust=0.8, clip=(0, None), cut=0,
+                color=color, alpha=0.45, label=label,
+            )
+
+        ax.text(
+            -0.02, 0.5, pipeline, transform=ax.transAxes,
+            fontsize=14, ha="right", va="center",
+        )
+        ax.set_title("")
+        ax.set_ylabel("")
+        ax.set_xlim(0, xlim)
+        tick_step = 0.2 if xlim >= 1.5 else 0.1
+        ax.set_xticks(np.arange(0, xlim + tick_step / 2, tick_step))
+        ax.tick_params(left=False, labelleft=False)
+        sns.despine(ax=ax, left=True, bottom=True)
+
+    # Only show x-axis label on the bottom row
+    axes[-1].set_xlabel(metric_short, fontsize=18)
+    for ax in axes[:-1]:
+        ax.set_xlabel("")
+
+    fig.suptitle(plot_title, fontsize=20, fontweight="bold", y=0.98)
+    fig.subplots_adjust(hspace=0.05, left=0.22, top=0.94, right=0.92)
+
+    # Legend (one entry per group, placed at upper right)
+    legend_handles = [
+        Patch(facecolor=group_colors.get(label, "gray"), alpha=0.5, label=label)
+        for label in group_labels
+    ]
+    fig.legend(
+        handles=legend_handles,
+        loc="upper right",
+        fontsize=16,
+        frameon=True,
+        framealpha=0.9,
+        edgecolor="gray",
+    )
+
+    output_path = (
+        output_dir
+        / f"{dataset_name}_overlay_{'_vs_'.join(group_labels)}_{metric}_distribution.png"
+    )
+    fig.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    print(f"Saved overlay {metric_short} distribution plot: {output_path}")
+
+    return fig
+
+
+# ---------------------------------------------------------------------------
+# Bump chart: compare pipeline rankings between two groups
+# ---------------------------------------------------------------------------
+
+def plot_bump_chart(
+    group_avgs: dict[str, pd.DataFrame],
+    metric: str = "iqr",
+    dataset_name: str = "dataset",
+    output_dir: str | Path = "plots",
+    group_colors: dict[str, str] | None = None,
+    all_avgs_df: pd.DataFrame | None = None,
+):
+    """Bump chart showing how pipeline rankings shift between two groups.
+
+    Each pipeline is a line connecting its rank in group A (left) to its rank
+    in group B (right).  Crossing lines reveal rank inversions.
+
+    When *all_avgs_df* is provided a third "All" column is added in the
+    centre, showing the overall ranking across all subjects.
+
+    Parameters
+    ----------
+    group_avgs : dict[str, DataFrame]
+        Mapping from group label to the ``all_avgs_df`` dataframe.
+        Each must contain columns ``[subject, pipeline, avg_{metric}]``.
+    metric, dataset_name, output_dir : same as ``plot_ranks_overlay``.
+    group_colors : dict[str, str] or None
+        Colours for the two groups (used for the column headers).
+    all_avgs_df : DataFrame or None
+        When given, adds a middle column with the overall ranking.
+    """
+    metric = _validate_metric(metric)
+    metric_short = _metric_short_name(metric)
+    avg_column = f"avg_{metric}"
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    if group_colors is None:
+        group_colors = GROUP_COLORS
+
+    group_labels = sorted(group_avgs.keys())
+    if len(group_labels) != 2:
+        raise ValueError("Bump chart requires exactly two groups.")
+    left_label, right_label = group_labels
+
+    include_overall = all_avgs_df is not None
+
+    # Compute mean avg_metric per pipeline within each group
+    def _rank_df(df):
+        avgs = (
+            df.groupby("pipeline", as_index=False)[avg_column]
+            .mean()
+            .sort_values(avg_column, ascending=True)
+            .reset_index(drop=True)
+        )
+        avgs["rank"] = range(1, len(avgs) + 1)
+        return avgs.set_index("pipeline")
+
+    rankings = {label: _rank_df(group_avgs[label]) for label in group_labels}
+    if include_overall:
+        rankings["All"] = _rank_df(all_avgs_df)
+
+    left = rankings[left_label]
+    right = rankings[right_label]
+    pipelines = left.index
+
+    n_pipelines = len(pipelines)
+
+    # Colormap based on pooled average
+    pooled_avg = (left[avg_column] + right[avg_column]) / 2
+    norm = Normalize(pooled_avg.min(), pooled_avg.max())
+    cmap = LinearSegmentedColormap.from_list("green_to_red", ["green", "yellow", "red"])
+
+    _configure_plot_style()
+
+    if include_overall:
+        x_positions = {left_label: 0, "All": 0.5, right_label: 1}
+        fig, ax = plt.subplots(figsize=(18, n_pipelines * 0.45 + 2))
+        ax.set_xlim(-0.55, 1.55)
+    else:
+        x_positions = {left_label: 0, right_label: 1}
+        fig, ax = plt.subplots(figsize=(14, n_pipelines * 0.45 + 2))
+        ax.set_xlim(-0.55, 1.55)
+
+    for pipeline in pipelines:
+        avg_val = pooled_avg[pipeline]
+        color = cmap(norm(avg_val))
+
+        # Collect ranks at each column
+        col_ranks = {}
+        for col_label, x in x_positions.items():
+            col_ranks[col_label] = (x, rankings[col_label].loc[pipeline, "rank"])
+
+        # Draw line segments between consecutive columns
+        ordered_cols = sorted(x_positions.items(), key=lambda kv: kv[1])
+        for i in range(len(ordered_cols) - 1):
+            label_a, x_a = ordered_cols[i]
+            label_b, x_b = ordered_cols[i + 1]
+            r_a = rankings[label_a].loc[pipeline, "rank"]
+            r_b = rankings[label_b].loc[pipeline, "rank"]
+            rank_change = abs(r_a - r_b)
+            lw = 1.5 if rank_change <= 1 else 2.0 + min(rank_change, 5) * 0.4
+            ax.plot(
+                [x_a, x_b], [r_a, r_b],
+                color=color, linewidth=lw, alpha=0.85,
+                solid_capstyle="round",
+            )
+
+        # Labels: left side
+        text_color = "#333333"
+        r_left = left.loc[pipeline, "rank"]
+        left_val = left.loc[pipeline, avg_column]
+        ax.text(
+            x_positions[left_label] - 0.02, r_left,
+            f"{pipeline}  ({left_val:.3f})",
+            ha="right", va="center", fontsize=11, color=text_color,
+        )
+
+        # Labels: right side
+        r_right = right.loc[pipeline, "rank"]
+        right_val = right.loc[pipeline, avg_column]
+        ax.text(
+            x_positions[right_label] + 0.02, r_right,
+            f"({right_val:.3f})  {pipeline}",
+            ha="left", va="center", fontsize=11, color=text_color,
+        )
+
+        # Labels: middle (All) column
+        if include_overall:
+            r_all = rankings["All"].loc[pipeline, "rank"]
+            all_val = rankings["All"].loc[pipeline, avg_column]
+            ax.text(
+                x_positions["All"], r_all,
+                f"({all_val:.3f})",
+                ha="center", va="center", fontsize=9, color=text_color,
+                bbox=dict(boxstyle="round,pad=0.15", facecolor="white",
+                          edgecolor="none", alpha=0.85),
+                zorder=5,
+            )
+
+    # Column headers
+    ax.text(x_positions[left_label], 0, left_label, ha="center", va="bottom",
+            fontsize=18, fontweight="bold",
+            color=group_colors.get(left_label, "black"))
+    ax.text(x_positions[right_label], 0, right_label, ha="center", va="bottom",
+            fontsize=18, fontweight="bold",
+            color=group_colors.get(right_label, "black"))
+    if include_overall:
+        ax.text(x_positions["All"], 0, "All", ha="center", va="bottom",
+                fontsize=18, fontweight="bold", color="black")
+
+    ax.set_ylim(n_pipelines + 0.5, 0)  # rank 1 at top
+    ax.axis("off")
+
+    display_name = dataset_name.replace("_", " ").title()
+    title_groups = f"{left_label} vs {right_label}"
+    if include_overall:
+        title_groups += " vs All"
+    fig.suptitle(
+        f"{display_name} - Pipeline {metric_short} Ranking: {title_groups}",
+        fontsize=18, fontweight="bold", y=0.98,
+    )
+
+    # Colorbar
+    sm = plt.cm.ScalarMappable(cmap=cmap, norm=norm)
+    cbar = fig.colorbar(sm, ax=ax, shrink=0.5, location="right", pad=0.25)
+    cbar.set_label(f"Average {metric_short}", fontsize=14)
+
+    fig.tight_layout(rect=[0, 0, 0.85, 0.95])
+
+    suffix = f"{left_label}_vs_{right_label}"
+    if include_overall:
+        suffix += "_vs_All"
+    output_path = output_dir / f"{dataset_name}_bump_{suffix}_{metric}.png"
+    fig.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+    plt.close(fig)
+    print(f"Saved bump chart: {output_path}")
+
+    return fig
 
 
 # ---------------------------------------------------------------------------

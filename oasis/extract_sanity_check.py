@@ -102,25 +102,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Sanity-check: compare a raw OASIS TSV against the .nc file.",
     )
-    parser.add_argument(
-        "--nc",
-        type=Path,
-        required=True,
-        help="Path to the NetCDF file produced by extract_tar_oasis.py",
-    )
-    parser.add_argument(
-        "--tar",
-        type=Path,
-        default=None,
-        help="Specific tar.zst file to check. "
-        "If omitted, the first file in --tar-dir is used.",
-    )
-    parser.add_argument(
-        "--tar-dir",
-        type=Path,
-        default=None,
-        help="Directory of OASIS tar.zst files (used when --tar is omitted).",
-    )
+    add = parser.add_argument
+    add("--nc", type=Path, required=True, help="NetCDF file from extract_tar_oasis.py")
+    add("--tar", type=Path, default=None, help="Specific tar.zst to check (default: first in --tar-dir)")
+    add("--tar-dir", type=Path, default=None, help="Directory of OASIS tar.zst files")
     return parser.parse_args()
 
 

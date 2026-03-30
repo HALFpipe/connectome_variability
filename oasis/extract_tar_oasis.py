@@ -39,30 +39,11 @@ def parse_args():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    parser.add_argument(
-        "--input-dir",
-        type=Path,
-        default=Path("data/"),
-        help="Directory containing tar.zst files (default: data/)",
-    )
-    parser.add_argument(
-        "--output",
-        type=Path,
-        required=True,
-        help="Output NetCDF filename",
-    )
-    parser.add_argument(
-        "--workers",
-        type=int,
-        default=4,
-        help="Number of parallel workers (default: 4, keep low to avoid OOM)",
-    )
-    parser.add_argument(
-        "--memmap-dir",
-        type=Path,
-        default=None,
-        help="Directory for memory-mapped temp file (default: system temp)",
-    )
+    add = parser.add_argument
+    add("--input-dir", type=Path, default=Path("data/"), help="Directory with tar.zst files")
+    add("--output", type=Path, required=True, help="Output NetCDF filename")
+    add("--workers", type=int, default=4, help="Parallel workers (default: 4, keep low to avoid OOM)")
+    add("--memmap-dir", type=Path, default=None, help="Dir for memory-mapped temp file (default: system temp)")
     return parser.parse_args()
 
 

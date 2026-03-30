@@ -70,10 +70,11 @@ def permute_and_compute_wasserstein(ds: xr.Dataset) -> xr.Dataset:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--job_id", type=int, required=True, help="SLURM job ID")
-    parser.add_argument("--task_id", type=int, required=True, help="SLURM array task ID")
-    parser.add_argument("--input_file", type=str, required=True, help="Path to the input NetCDF dataset")
-    parser.add_argument("--output_dir", type=str, required=True, help="Directory to save output files")
+    add = parser.add_argument
+    add("--job_id", type=int, required=True, help="SLURM job ID")
+    add("--task_id", type=int, required=True, help="SLURM array task ID")
+    add("--input_file", type=str, required=True, help="Input NetCDF dataset")
+    add("--output_dir", type=str, required=True, help="Directory to save output files")
     args = parser.parse_args()
     job_id = args.job_id
     task_id = args.task_id

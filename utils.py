@@ -116,7 +116,7 @@ def compute_variability_values(pipeline_index: int, subject_index: int, ds: xr.D
 
 def make_variability_array(pipeline_index: int, subject_index: int, ds: xr.Dataset, metric: str = "iqr"):
     """Create k x k array from variability values (IQR or standard deviation)."""
-    k = 434 #TODO: this wont work with 4 subject bc they have a 400x400 atlas
+    k = 434 #TODO: this wont work with 4 subject datasets bc they have a 400x400 atlas
     values = compute_variability_values(pipeline_index, subject_index, ds, metric=metric)
     arr = np.full((k, k), np.nan)
     tril = np.tril_indices(k, -1)

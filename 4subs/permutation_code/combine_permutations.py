@@ -53,10 +53,9 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--permutation_dir", required=True, help="Directory with permutation results"
-    )
-    parser.add_argument("--output_file", required=True, help="Output combined file")
+    add = parser.add_argument
+    add("--permutation_dir", required=True, help="Directory with permutation results")
+    add("--output_file", required=True, help="Output combined file")
     args = parser.parse_args()
 
     combine_permutation_results(args.permutation_dir, args.output_file)

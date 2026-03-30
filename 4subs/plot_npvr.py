@@ -209,4 +209,4 @@ if __name__ == "__main__":
     mean_per_pipe = {p: np.nanmean(npvr_da.sel(pipeline=p).values) for p in pipelines}
     worst_pipeline = max(mean_per_pipe, key=mean_per_pipe.get)
     print(f"\nVisualizing NPVR edges for worst pipeline: {worst_pipeline}")
-    visualize_npvr_edges(ds, npvr_da, worst_pipeline, n_examples=4, mode="low")
+    visualize_npvr_edges(ds, npvr_da, worst_pipeline, n_examples=4, mode="high")

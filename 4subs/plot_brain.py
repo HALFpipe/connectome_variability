@@ -1,5 +1,4 @@
 import pickle
-from itertools import chain
 import numpy as np
 import nibabel as nib
 from nilearn import datasets
