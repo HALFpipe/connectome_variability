@@ -1,9 +1,17 @@
+<img src="Icon.png" alt="Connectome Variability" width="150" align="left">
+
 # Connectome Variability
-Quantifying how functional connectivity estimates vary in 100 repetitions of the same fMRI preprocessing pipelines.
+
+Quantifying how functional connectivity estimates vary across 100 repetitions of the same fMRI preprocessing pipelines.
+
+<br clear="left">
 
 ## Datasets
 
-- `4subs/` — Dataset 1 includes analysis specific to 4 subjects from 4 different datasets from OpenNeuro
-- `oasis/` — Dataset 2 includes analysis specific to 172 subjects from the OASIS dataset 
-- Root-level scripts can be used to visualise and calculate metrics on both datasets
+| Dataset source | Directory | Subjects | Atlas |
+|---------|-----------|----------|-------|
+| **OpenNeuro** | [`4subs/`](4subs/) | 4 subjects from 4 different OpenNeuro datasets | Schaefer 400 |
+| **OASIS** | [`oasis/`](oasis/) | 172 subjects (paired AD/HC) | Schaefer 434 |
 
+
+See [`hpc_environment.yml`](hpc_environment.yml) for the full environment specification.
