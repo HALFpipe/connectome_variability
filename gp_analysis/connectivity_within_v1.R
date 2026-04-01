@@ -1,4 +1,12 @@
-##############################################
+# connectivity_within_ver.R
+# Description: Within-network connectivity analysis
+# Input:
+#   - AD_subjects_QCpair.csv
+#   - CN_matched_subjects_QCpair.csv
+#   - atlas-Schaefer2018Combined_dseg.tsv
+#   - pipeline directory with TSV matrices
+# Output:
+#   - within_network_output_summary.csv
 ## Usage:
 ##   Rscript connectivity_within_ver.R pipeline-noConfounds_iteration-001
 ##############################################
