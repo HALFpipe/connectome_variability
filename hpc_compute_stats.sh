@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=stats_oasis
 #SBATCH --output=stats_oasis.%j.txt
-#SBATCH --time=1:00:00
+#SBATCH --time=0:20:00
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=64

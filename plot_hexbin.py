@@ -1,16 +1,12 @@
 """
-Scatterplot of IQR variability vs mean correlation strength, per edge.
-
-For each edge, computes the mean Pearson r and IQR across iterations,
-then averages both quantities across all subjects. The joint distribution
-is displayed as a hexbin density map.
+Hexbin plot of IQR variability vs mean (or median) correlation strength, per edge.
 
 Examples:
     # From raw connectivity data (small datasets)
-    python plot_r_exploratory.py data/ds_fm25_2.nc --all-pipelines --per-subject
+    python plot_hexbin.py data/ds_fm25_2.nc --all-pipelines --all-cells
 
     # From pre-computed stats NetCDF (large datasets like OASIS)
-    python plot_r_exploratory.py --stats-nc results/ds_oasis_stats.nc --all-pipelines --per-subject
+    python plot_hexbin.py --stats-nc results/ds_oasis_stats.nc --all-pipelines --all-cells
 """
 
 import argparse
@@ -23,14 +19,14 @@ import xarray as xr
 
 from utils import slugify
 
-HEXBIN_MINCNT = 25  # minimum bin count to display; also anchors the colorbar lower tick
+DEFAULT_HEXBIN_MINCNT = 1
 
 
-def compute_edge_stats(ds, pipeline_name, per_subject=False):
-    """Compute mean r and IQR per edge, optionally per subject.
+def compute_edge_stats(ds, pipeline_name, all_cells=False):
+    """Compute mean r and IQR per edge.
 
-    per_subject=False (default): averages across subjects first; returns (n_cells,).
-    per_subject=True: returns one point per (subject, edge) pair; returns (n_subjects * n_cells,).
+    all_cells=False (default): averages across subjects first; returns (n_cells,).
+    all_cells=True: returns one point per (subject, cell) pair; returns (n_subjects * n_cells,).
     NaN entries are preserved and filtered at plot time.
     """
     fc = ds.functional_connectivity.sel(pipeline=pipeline_name)
@@ -41,12 +37,12 @@ def compute_edge_stats(ds, pipeline_name, per_subject=False):
         mean_r_by_subject = fc.mean(dim="iteration")   # (subject, cell)
         iqr_by_subject = fc.quantile(0.75, dim="iteration") - fc.quantile(0.25, dim="iteration")
 
-    if per_subject:
+    if all_cells:
         return mean_r_by_subject.values.ravel(), iqr_by_subject.values.ravel()
     return mean_r_by_subject.mean(dim="subject").values, iqr_by_subject.mean(dim="subject").values
 
 
-def retrieve_stats(stats_ds, pipeline_name, x_var="mean_r", per_subject=False):
+def retrieve_stats(stats_ds, pipeline_name, x_var="mean_r", all_cells=False):
     """Retrieve a pair of variables from a pre-computed stats NetCDF.
 
     Returns (x, iqr) where x is selected by ``x_var`` (e.g. "mean_r" or "median_r").
@@ -56,19 +52,20 @@ def retrieve_stats(stats_ds, pipeline_name, x_var="mean_r", per_subject=False):
     x = stats_ds[x_var].sel(pipeline=pipeline_name)
     iqr = stats_ds["iqr"].sel(pipeline=pipeline_name)
 
-    if per_subject:
+    if all_cells:
         return x.values.ravel(), iqr.values.ravel()
     return x.mean(dim="subject").values, iqr.mean(dim="subject").values
 
 
-def _draw_hexbin(ax, mean_r, iqr, pipeline):
+def _draw_hexbin(ax, mean_r, iqr, pipeline, mincnt=DEFAULT_HEXBIN_MINCNT):
     """Draw a single hexbin panel on the given axes. Returns hexbin artist."""
     mask = np.isfinite(mean_r) & np.isfinite(iqr)
     x, y = mean_r[mask], iqr[mask]
     if x.size == 0:
         ax.set_visible(False)
         return None
-    hb = ax.hexbin(x, y, gridsize=80, cmap="viridis", mincnt=HEXBIN_MINCNT)
+    print(f"  Plotting {x.size:,} valid points for {pipeline} (hexbin mincnt={mincnt})")
+    hb = ax.hexbin(x, y, gridsize=80, cmap="viridis", mincnt=mincnt)
     ax.set_xlim(-1, 1)
     ax.set_ylim(0, 2) #IQR 
     ax.set_title(pipeline, fontsize=9)
@@ -76,17 +73,17 @@ def _draw_hexbin(ax, mean_r, iqr, pipeline):
     return hb
 
 
-def plot_mean_vs_iqr(mean_r, iqr, pipeline, n_subjects, output_dir, suffix=""):
+def plot_mean_vs_iqr(mean_r, iqr, pipeline, n_subjects, output_dir, suffix="", mincnt=DEFAULT_HEXBIN_MINCNT):
     """Create a single hexbin density plot and save to disk."""
     fig, ax = plt.subplots(figsize=(7, 5))
-    hb = _draw_hexbin(ax, mean_r, iqr, pipeline)
+    hb = _draw_hexbin(ax, mean_r, iqr, pipeline, mincnt=mincnt)
     if hb is None:
         print(f"  No valid edges for {pipeline}, skipping.")
         plt.close(fig)
         return None
 
     cb = fig.colorbar(hb, ax=ax, shrink=0.8, label="Count")
-    cb.set_ticks([t for t in sorted({HEXBIN_MINCNT, *cb.get_ticks()}) if cb.vmin <= t <= cb.vmax])
+    cb.set_ticks([t for t in sorted({mincnt, *cb.get_ticks()}) if cb.vmin <= t <= cb.vmax])
     ax.set_xlabel("Mean correlation (r)")
     ax.set_ylabel("IQR")
     ax.set_title(f"{pipeline}  ({n_subjects} subjects)", fontsize=12)
@@ -101,17 +98,17 @@ def plot_mean_vs_iqr(mean_r, iqr, pipeline, n_subjects, output_dir, suffix=""):
     return output_path
 
 
-def plot_median_vs_iqr(median_r, iqr, pipeline, n_subjects, output_dir, suffix=""):
+def plot_median_vs_iqr(median_r, iqr, pipeline, n_subjects, output_dir, suffix="", mincnt=DEFAULT_HEXBIN_MINCNT):
     """Create a single hexbin density plot of median r vs IQR and save to disk."""
     fig, ax = plt.subplots(figsize=(7, 5))
-    hb = _draw_hexbin(ax, median_r, iqr, pipeline)
+    hb = _draw_hexbin(ax, median_r, iqr, pipeline, mincnt=mincnt)
     if hb is None:
         print(f"  No valid edges for {pipeline}, skipping.")
         plt.close(fig)
         return None
 
     cb = fig.colorbar(hb, ax=ax, shrink=0.8, label="Count")
-    cb.set_ticks([t for t in sorted({HEXBIN_MINCNT, *cb.get_ticks()}) if cb.vmin <= t <= cb.vmax])
+    cb.set_ticks([t for t in sorted({mincnt, *cb.get_ticks()}) if cb.vmin <= t <= cb.vmax])
     ax.set_xlabel("Median correlation (r)")
     ax.set_ylabel("IQR")
     ax.set_title(f"{pipeline}  ({n_subjects} subjects)", fontsize=12)
@@ -126,7 +123,7 @@ def plot_median_vs_iqr(median_r, iqr, pipeline, n_subjects, output_dir, suffix="
     return output_path
 
 
-def plot_combined(results, n_subjects, output_dir, suffix="", x_label="Mean r"):
+def plot_combined(results, n_subjects, output_dir, suffix="", x_label="Mean r", mincnt=DEFAULT_HEXBIN_MINCNT):
     """Plot all pipelines side by side in a grid."""
     n = len(results)
     ncols = 5
@@ -136,7 +133,7 @@ def plot_combined(results, n_subjects, output_dir, suffix="", x_label="Mean r"):
     last_hb = None
     for idx, (pipeline, x, iqr) in enumerate(results):
         ax = axes[idx // ncols, idx % ncols]
-        hb = _draw_hexbin(ax, x, iqr, pipeline)
+        hb = _draw_hexbin(ax, x, iqr, pipeline, mincnt=mincnt)
         if hb is not None:
             last_hb = hb
         if idx % ncols == 0:
@@ -156,7 +153,7 @@ def plot_combined(results, n_subjects, output_dir, suffix="", x_label="Mean r"):
     if last_hb is not None:
         cbar_ax = fig.add_axes([0.93, 0.08, 0.015, 0.82])
         cb = fig.colorbar(last_hb, cax=cbar_ax, label="Count")
-        cb.set_ticks([t for t in sorted({HEXBIN_MINCNT, *cb.get_ticks()}) if cb.vmin <= t <= cb.vmax])
+        cb.set_ticks([t for t in sorted({mincnt, *cb.get_ticks()}) if cb.vmin <= t <= cb.vmax])
 
     output_dir.mkdir(parents=True, exist_ok=True)
     tag = slugify(x_short.lower())
@@ -181,17 +178,21 @@ def main():
         help="Pre-computed stats NetCDF from compute_stats_xarray.py")
     add("--pipeline", type=str, default=None, help="Pipeline name (default: first)")
     add("--all-pipelines", action="store_true", help="Iterate over all pipelines")
-    add("--per-subject", action="store_true",
-        help="Plot one point per (subject, edge) instead of averaging across subjects")
+    add("--all-cells", action="store_true",
+        help="Plot one point per (subject, cell) instead of averaging across subjects")
     add("--median", action="store_true",
         help="Plot median r vs IQR instead of mean r vs IQR")
+    add("--save-all-plots", action="store_true",
+        help="Also save individual per-pipeline plots; otherwise only save the combined plot")
+    add("--hexbin-mincnt", type=int, default=DEFAULT_HEXBIN_MINCNT,
+        help="Minimum count per occupied hexbin to display (default: 1)")
     add("--output-dir", type=Path, default=Path("plots_exploratory"))
     args = parser.parse_args()
 
     if args.stats_nc is None and args.input is None:
         parser.error("Provide either a raw NetCDF input file or --stats-nc.")
 
-    suffix = "_all" if args.per_subject else ""
+    suffix = "_all_cells" if args.all_cells else ""
 
     if args.stats_nc is not None:
         print(f"Loading pre-computed stats from {args.stats_nc}")
@@ -206,8 +207,12 @@ def main():
         results = []
         for pipeline_name in pipeline_names:
             print(f"Processing: {pipeline_name}  ({n_subjects} subjects, from stats NC)")
-            x, iqr = retrieve_stats(stats_ds, pipeline_name, x_var=x_var, per_subject=args.per_subject)
-            plot_fn(x, iqr, pipeline_name, n_subjects, args.output_dir, suffix)
+            x, iqr = retrieve_stats(stats_ds, pipeline_name, x_var=x_var, all_cells=args.all_cells)
+            if args.save_all_plots or len(pipeline_names) == 1:
+                plot_fn(
+                    x, iqr, pipeline_name, n_subjects, args.output_dir, suffix,
+                    mincnt=args.hexbin_mincnt,
+                )
             results.append((pipeline_name, x, iqr))
     else:
         ds = xr.open_dataset(args.input)
@@ -221,13 +226,20 @@ def main():
         results = []
         for pipeline_name in pipeline_names:
             print(f"Processing: {pipeline_name}  ({n_subjects} subjects)")
-            mean_r, iqr = compute_edge_stats(ds, pipeline_name, args.per_subject)
-            plot_mean_vs_iqr(mean_r, iqr, pipeline_name, n_subjects, args.output_dir, suffix)
+            mean_r, iqr = compute_edge_stats(ds, pipeline_name, args.all_cells)
+            if args.save_all_plots or len(pipeline_names) == 1:
+                plot_mean_vs_iqr(
+                    mean_r, iqr, pipeline_name, n_subjects, args.output_dir, suffix,
+                    mincnt=args.hexbin_mincnt,
+                )
             results.append((pipeline_name, mean_r, iqr))
 
     if len(results) > 1:
         x_label = "Median r" if args.median else "Mean r"
-        plot_combined(results, n_subjects, args.output_dir, suffix, x_label=x_label)
+        plot_combined(
+            results, n_subjects, args.output_dir, suffix,
+            x_label=x_label, mincnt=args.hexbin_mincnt,
+        )
 
     print("Done.")
     return 0
