@@ -1,3 +1,5 @@
+# TODO: script wont be necessary once we have xarray with computed iqrs. in that case we can do this with 
+# a couple of lines in the quick_lookup 
 
 import numpy as np
 import pandas as pd

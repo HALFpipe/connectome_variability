@@ -1,45 +1,33 @@
 """
-Compute and plot pipeline variability rankings (IQR or STD) from connectivity data.
+Plot pipeline variability rankings (IQR or STD) from pre-computed statistics.
 
-The computation is separated from plotting so that expensive statistics can be
-computed once, stored to CSV, and reused for multiple plots without
-recomputation.
+Computation is handled by compute_stats_xarray.py, which saves a NetCDF file.
+This script loads those results and produces ridge plots, overlay plots, and
+bump charts.
 
 Examples:
-    # Compute statistics and save to CSV (parallelised across subjects)
-    python plot_rankings.py compute ds_fm25_2.nc --output-dir results --n-jobs 8
-
-    # Plot from previously saved CSV results
-    python plot_rankings.py plot results --dataset-name fmriprep_25 --plot-dir plots_ranks
-
-    # Compute and plot in one go
-    python plot_rankings.py run ds_fm25_2.nc --output-dir results --plot-dir plots_ranks --n-jobs 8
-
-    # STD instead of IQR
-    python plot_rankings.py compute ds_fm25_2.nc --metric std --output-dir results
+    python plot_rankings.py --stats-nc results/ds_fm25_stats.nc --plot-dir plots_ranks
+    python plot_rankings.py --stats-nc results/ds_oasis_stats.nc --metric std --overall-only
 """
 
 import argparse
-import time
-import warnings
 from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import seaborn as sns
-import xarray as xr
 from matplotlib.colors import LinearSegmentedColormap, Normalize
 from matplotlib.patches import Patch
 
-from utils import compute_variability_values, slugify
+import xarray as xr
+
+from utils import slugify, stats_to_dataframes
 
 
 METRICS = ("iqr", "std")
-AVGS_SUFFIX = "pipeline_avgs.csv"
-DATA_SUFFIX = "pipeline_data.csv"
 
-#helpers
+
 def _validate_metric(metric: str) -> str:
     metric = metric.lower()
     if metric not in METRICS:
@@ -49,180 +37,6 @@ def _validate_metric(metric: str) -> str:
 
 def _metric_short_name(metric: str) -> str:
     return "IQR" if metric == "iqr" else "STD"
-
-
-# ---------------------------------------------------------------------------
-# Computation -- per-subject worker
-# ---------------------------------------------------------------------------
-
-def _compute_one_subject(subject_index, subject, pipelines, ds, metric):
-    """Compute variability for one subject across all pipelines.
-
-    Returns (avgs_df, data_df) where:
-      - avgs_df has columns [subject, pipeline, avg_{metric}]   (one row per pipeline)
-      - data_df has columns [subject, pipeline, value]           (one row per edge per pipeline)
-    """
-    avg_column = f"avg_{metric}"
-    avg_rows = []
-    data_chunks = []
-
-    for p_idx, pipeline in enumerate(pipelines):
-        with warnings.catch_warnings():
-            # we expect some slices to have all nans because of the minimum brain coverage
-            warnings.filterwarnings("ignore", message="All-NaN slice", category=RuntimeWarning)
-            all_values = compute_variability_values(p_idx, subject_index, ds, metric=metric)
-
-        valid = ~np.isnan(all_values)
-        values = all_values[valid]
-
-        if values.size == 0:
-            continue
-
-        avg_rows.append({
-            "subject": subject,
-            "pipeline": pipeline,
-            avg_column: float(np.mean(values)),
-        })
-
-        # Mean r across iterations for the same subject/pipeline (used by plot_r_exploratory)
-        data_slice = ds.functional_connectivity.isel(pipeline=p_idx, subject=subject_index)
-        iter_axis = data_slice.dims.index("iteration")
-        with warnings.catch_warnings():
-            warnings.filterwarnings("ignore", message="Mean of empty slice", category=RuntimeWarning)
-            mean_r_vals = np.nanmean(data_slice.values, axis=iter_axis)[valid]
-
-        n = values.size
-        chunk = pd.DataFrame({
-            "subject": np.full(n, subject),
-            "pipeline": np.full(n, pipeline),
-            "cell_idx": np.where(valid)[0],
-            "mean_r": mean_r_vals,
-            "value": values,
-        })
-        data_chunks.append(chunk)
-
-    avgs_df = pd.DataFrame(avg_rows)
-    data_df = pd.concat(data_chunks, ignore_index=True) if data_chunks else pd.DataFrame()
-
-    return avgs_df, data_df
-
-
-# ---------------------------------------------------------------------------
-# Computation -- orchestrator with optional parallelism
-# ---------------------------------------------------------------------------
-
-def compute_statistics_all_subjects(ds, subjects, pipelines, metric="iqr", n_jobs=1):
-    """Compute variability statistics for every subject x pipeline combination.
-
-    Parameters
-    ----------
-    ds : xarray.Dataset
-    subjects, pipelines : array-like
-    metric : "iqr" or "std"
-    n_jobs : int
-        1 = sequential.  -1 = all CPU cores.  Requires joblib when != 1.
-
-    Returns
-    -------
-    (all_avgs_df, all_data_df) : tuple[pd.DataFrame, pd.DataFrame]
-    """
-    metric = _validate_metric(metric)
-    metric_short = _metric_short_name(metric)
-    n_subjects = len(subjects)
-
-    print(f"Computing {metric_short} statistics for {n_subjects} subjects "
-          f"x {len(pipelines)} pipelines (n_jobs={n_jobs}) ...")
-    t0 = time.perf_counter()
-
-    if n_jobs == 1:
-        results = []
-        for s_idx, subject in enumerate(subjects):
-            results.append(
-                _compute_one_subject(s_idx, subject, pipelines, ds, metric)
-            )
-            done = s_idx + 1
-            elapsed = time.perf_counter() - t0
-            per_subject = elapsed / done
-            eta = per_subject * (n_subjects - done)
-            print(f"  subject {done}/{n_subjects} "
-                  f"({elapsed:.0f}s elapsed, ~{eta:.0f}s remaining)")
-    else:
-        from joblib import Parallel, delayed
-
-        done = 0
-
-        def _progress(result):
-            nonlocal done
-            done += 1
-            elapsed = time.perf_counter() - t0
-            per_subject = elapsed / done
-            eta = per_subject * (n_subjects - done)
-            print(f"  subject {done}/{n_subjects} "
-                  f"({elapsed:.0f}s elapsed, ~{eta:.0f}s remaining)")
-
-        parallel = Parallel(n_jobs=n_jobs, return_as="generator_unordered")
-        gen = parallel(
-            delayed(_compute_one_subject)(s_idx, subject, pipelines, ds, metric)
-            for s_idx, subject in enumerate(subjects)
-        )
-        results = []
-        for result in gen:
-            results.append(result)
-            _progress(result)
-
-    all_avgs = [r[0] for r in results]
-    all_data = [r[1] for r in results if not r[1].empty]
-
-    all_avgs_df = pd.concat(all_avgs, ignore_index=True)
-    all_data_df = pd.concat(all_data, ignore_index=True) if all_data else pd.DataFrame()
-
-    elapsed = time.perf_counter() - t0
-    print(f"Computation complete in {elapsed:.1f}s.")
-
-    return all_avgs_df, all_data_df
-
-
-# ---------------------------------------------------------------------------
-# Save and load results to/from CSV
-# ---------------------------------------------------------------------------
-
-def _csv_paths(output_dir, dataset_name, metric):
-    output_dir = Path(output_dir)
-    prefix = f"{dataset_name}_{metric}"
-    return (
-        output_dir / f"{prefix}_{AVGS_SUFFIX}",
-        output_dir / f"{prefix}_{DATA_SUFFIX}",
-    )
-
-
-def save_results(all_avgs_df, all_data_df, output_dir, dataset_name, metric):
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    avgs_path, data_path = _csv_paths(output_dir, dataset_name, metric)
-
-    all_avgs_df.to_csv(avgs_path, index=False)
-    print(f"Saved pipeline averages : {avgs_path}  ({len(all_avgs_df):,} rows)")
-
-    all_data_df.to_csv(data_path, index=False)
-    print(f"Saved pipeline data     : {data_path}  ({len(all_data_df):,} rows)")
-
-    return avgs_path, data_path
-
-
-def load_results(results_dir, dataset_name, metric):
-    avgs_path, data_path = _csv_paths(results_dir, dataset_name, metric)
-
-    for path in (avgs_path, data_path):
-        if not path.exists():
-            raise FileNotFoundError(f"Results file not found: {path}")
-
-    all_avgs_df = pd.read_csv(avgs_path)
-    all_data_df = pd.read_csv(data_path)
-    print(f"Loaded pipeline averages : {avgs_path}  ({len(all_avgs_df):,} rows)")
-    print(f"Loaded pipeline data     : {data_path}  ({len(all_data_df):,} rows)")
-
-    return all_avgs_df, all_data_df
 
 
 # ---------------------------------------------------------------------------
@@ -670,103 +484,49 @@ def plot_bump_chart(
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Compute and plot pipeline variability rankings.",
+        description="Plot pipeline variability rankings from pre-computed statistics.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    # -- compute --
-    p_compute = subparsers.add_parser("compute", help="Compute statistics and save to CSV.")
-    p_compute.add_argument("input", type=Path, help="Input NetCDF file")
-    p_compute.add_argument("--metric", choices=METRICS, default="iqr")
-    p_compute.add_argument("--output-dir", type=Path, default=Path("results"))
-    p_compute.add_argument("--dataset-name", type=str, default=None)
-    p_compute.add_argument("--n-jobs", type=int, default=1,
-                           help="Parallel jobs (1=sequential, -1=all cores)")
-
-    # -- plot --
-    p_plot = subparsers.add_parser("plot", help="Plot from saved CSV results.")
-    p_plot.add_argument("results_dir", type=Path, help="Directory with CSV result files")
-    p_plot.add_argument("--metric", choices=METRICS, default="iqr")
-    p_plot.add_argument("--dataset-name", type=str, required=True)
-    p_plot.add_argument("--plot-dir", type=Path, default=Path("plots_ranks"))
-    p_plot.add_argument("--overall-only", action="store_true")
-
-    # -- run (compute + plot) --
-    p_run = subparsers.add_parser("run", help="Compute and plot in one step.")
-    p_run.add_argument("input", type=Path, help="Input NetCDF file")
-    p_run.add_argument("--metric", choices=METRICS, default="iqr")
-    p_run.add_argument("--output-dir", type=Path, default=Path("results"))
-    p_run.add_argument("--plot-dir", type=Path, default=Path("plots_ranks"))
-    p_run.add_argument("--dataset-name", type=str, default=None)
-    p_run.add_argument("--overall-only", action="store_true")
-    p_run.add_argument("--n-jobs", type=int, default=1)
-
+    parser.add_argument("--stats-nc", type=Path, required=True,
+                        help="Pre-computed stats NetCDF from compute_stats_xarray.py")
+    parser.add_argument("--metric", choices=METRICS, default="iqr")
+    parser.add_argument("--dataset-name", type=str, default=None,
+                        help="Name for plot titles (default: derived from stats-nc filename)")
+    parser.add_argument("--plot-dir", type=Path, default=Path("plots_ranks"))
+    parser.add_argument("--overall-only", action="store_true")
     return parser.parse_args()
-
-
-def _compute_and_save(input_path, metric, output_dir, dataset_name, n_jobs):
-    if not input_path.exists():
-        raise FileNotFoundError(f"Input file does not exist: {input_path}")
-
-    dataset_name = dataset_name or input_path.stem
-
-    print(f"Loading dataset from {input_path}")
-    ds = xr.open_dataset(input_path)
-    subjects = ds.subject.values
-    pipelines = ds.pipeline.values
-    print(f"Found {len(subjects)} subjects and {len(pipelines)} pipelines")
-
-    all_avgs_df, all_data_df = compute_statistics_all_subjects(
-        ds, subjects, pipelines, metric=metric, n_jobs=n_jobs,
-    )
-    save_results(all_avgs_df, all_data_df, output_dir, dataset_name, metric)
-
-    return all_avgs_df, all_data_df, dataset_name, subjects
-
-
-def _plot_from_dataframes(all_avgs_df, all_data_df, metric, dataset_name,
-                          subjects, plot_dir, overall_only):
-    if not overall_only:
-        for subject in subjects:
-            plot_ranks(
-                all_avgs_df, all_data_df, metric=metric,
-                subject=subject, dataset_name=dataset_name, output_dir=plot_dir,
-            )
-
-    # Always produce the overall plot
-    plot_ranks(
-        all_avgs_df, all_data_df, metric=metric,
-        subject=None, dataset_name=dataset_name, output_dir=plot_dir,
-    )
 
 
 def main():
     args = parse_args()
 
-    if args.command == "compute":
-        _compute_and_save(args.input, args.metric, args.output_dir,
-                          args.dataset_name, args.n_jobs)
+    stats_nc = args.stats_nc
+    if not stats_nc.exists():
+        raise FileNotFoundError(f"Statistics file not found: {stats_nc}")
 
-    elif args.command == "plot":
-        all_avgs_df, all_data_df = load_results(
-            args.results_dir, args.dataset_name, args.metric,
-        )
-        subjects = all_avgs_df["subject"].unique()
-        _plot_from_dataframes(
-            all_avgs_df, all_data_df, args.metric, args.dataset_name,
-            subjects, args.plot_dir, args.overall_only,
-        )
+    dataset_name = args.dataset_name or stats_nc.stem.removesuffix("_stats")
 
-    elif args.command == "run":
-        all_avgs_df, all_data_df, dataset_name, subjects = _compute_and_save(
-            args.input, args.metric, args.output_dir, args.dataset_name, args.n_jobs,
-        )
-        _plot_from_dataframes(
-            all_avgs_df, all_data_df, args.metric, dataset_name,
-            subjects, args.plot_dir, args.overall_only,
-        )
+    print(f"Loading pre-computed stats from {stats_nc}")
+    stats_ds = xr.open_dataset(stats_nc)
+    print(f"  {dict(stats_ds.sizes)}")
+    subjects = stats_ds.subject.values
+
+    all_avgs_df, all_data_df = stats_to_dataframes(stats_ds, metric=args.metric)
+
+    if not args.overall_only:
+        for subject in subjects:
+            plot_ranks(
+                all_avgs_df, all_data_df, metric=args.metric,
+                subject=subject, dataset_name=dataset_name,
+                output_dir=args.plot_dir,
+            )
+
+    plot_ranks(
+        all_avgs_df, all_data_df, metric=args.metric,
+        subject=None, dataset_name=dataset_name,
+        output_dir=args.plot_dir,
+    )
 
     print("Done.")
     return 0

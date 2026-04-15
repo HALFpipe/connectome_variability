@@ -42,43 +42,6 @@ def load_fm25(filepath="ds_fm25.nc"):
     return ds_fm25
 
 
-def load_fm20(filepath="ds_fm20.nc"):
-    ds_fm20 = xr.open_dataset(filepath)
-    
-    # Change old pipeline names to preferred naming from Ilya
-    name_map_fm20 = {
-        "icaAromaACompCor": "icaAroma+ACompCor",
-        "icaAromaMotionParameters": "icaAroma+mp(6)",
-        "icaAromaSimple": "icaAroma+mp(24)",
-        "icaAromaGSR": "icaAroma+GSR",
-        "icaAromaSimpleGSR": "icaAroma+mp(24)+GSR",
-        "motionParameters": "mp(6)",
-        "simple": "mp(24)",
-        "simpleGSR": "mp(24)+GSR",
-        "noConfounds": "noDenoising",
-        "simpleScrubbing": "mp(24)+Scrubbing",
-        "simpleScrubbingGSR": "mp(24)+Scrubbing+GSR",
-    }
-
-    
-    ds_fm20 = ds_fm20.assign_coords(
-        pipeline=[name_map_fm20.get(p, p) for p in ds_fm20.pipeline.values]
-    )
-    
-    # We have our own preference in terms of sorting 
-    desired_order_fm24orfm20 = [
-        'noDenoising', 'GSR', 'aCompCor',
-        'mp(6)', 'mp(24)', 'mp(24)+GSR', 'mp(24)+Scrubbing', 'mp(24)+Scrubbing+GSR',
-        'icaAroma', 'icaAroma+ACompCor', 'icaAroma+GSR',
-        'icaAroma+mp(6)', 'icaAroma+mp(24)', 'icaAroma+mp(24)+GSR'
-    ]
-    
-    ordered_pipelines = [p for p in desired_order_fm24orfm20 if p in ds_fm20.pipeline.values]
-    ds_fm20 = ds_fm20.sel(pipeline=ordered_pipelines)
-    
-    return ds_fm20
-
-
 
 def calculate_iqr_values(pipeline_index: int, subject_index: int, ds: xr.Dataset):
     """Calculate IQR values for all cells for a given pipeline/subject."""
@@ -122,6 +85,73 @@ def make_variability_array(pipeline_index: int, subject_index: int, ds: xr.Datas
     tril = np.tril_indices(k, -1)
     arr[tril] = values
     return arr
+
+
+def stats_to_dataframes(stats_ds, metric="iqr"):
+    """Convert xarray statistics to the DataFrame format used by plot_rankings.
+
+    Parameters
+    ----------
+    stats_ds : xr.Dataset
+        As returned by ``compute_stats`` or ``load_stats``.
+    metric : str
+        ``"iqr"`` or ``"std"`` — selects which variability measure to use
+        as the ``value`` column.
+
+    Returns
+    -------
+    (avgs_df, data_df) : tuple[pd.DataFrame, pd.DataFrame]
+        ``avgs_df`` has columns ``[subject, pipeline, avg_{metric}]``.
+        ``data_df`` has columns ``[subject, pipeline, cell_idx, mean_r, value]``.
+    """
+    import pandas as pd
+
+    metric = metric.lower()
+    if metric not in ("iqr", "std"):
+        raise ValueError(f"Unsupported metric '{metric}'. Must be 'iqr' or 'std'.")
+    avg_column = f"avg_{metric}"
+
+    var_da = stats_ds[metric]
+    mr_da = stats_ds["mean_r"]
+
+    subjects = var_da.subject.values
+    pipelines = var_da.pipeline.values
+
+    avg_rows = []
+    data_chunks = []
+
+    for subj in subjects:
+        for pipe in pipelines:
+            var_vals = var_da.sel(subject=subj, pipeline=pipe).values
+            mr_vals = mr_da.sel(subject=subj, pipeline=pipe).values
+
+            valid = ~np.isnan(var_vals)
+            if not valid.any():
+                continue
+
+            valid_var = var_vals[valid]
+            valid_mr = mr_vals[valid]
+            valid_idx = np.where(valid)[0]
+
+            avg_rows.append({
+                "subject": str(subj),
+                "pipeline": str(pipe),
+                avg_column: float(np.mean(valid_var)),
+            })
+
+            n = valid_var.size
+            data_chunks.append(pd.DataFrame({
+                "subject": np.full(n, str(subj)),
+                "pipeline": np.full(n, str(pipe)),
+                "cell_idx": valid_idx,
+                "mean_r": valid_mr,
+                "value": valid_var,
+            }))
+
+    avgs_df = pd.DataFrame(avg_rows)
+    data_df = pd.concat(data_chunks, ignore_index=True) if data_chunks else pd.DataFrame()
+
+    return avgs_df, data_df
 
 
 def average_iqr_for_pipeline(pipeline_index: int, subject_index: int, ds: xr.Dataset) -> float:
