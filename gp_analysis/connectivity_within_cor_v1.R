@@ -1,5 +1,5 @@
-# connectivity_between_ver.R
-# Description: Between-network connectivity analysis
+# connectivity_within_cor_ver.R
+# Description: within-network correlation analysis
 # Input:
 #   - ad_final.csv #with clinical scores
 #   - cn_final.csv #with clinical scores
@@ -12,7 +12,7 @@
 ##############################################
 
 args <- commandArgs(trailingOnly = TRUE)
-if (length(args) < 1) stop("Usage: Rscript connectivity_within_cor_4sets.R <pipeline_directory>")
+if (length(args) < 1) stop("Usage: Rscript connectivity_within_cor_ver.R <pipeline_directory>")
 
 pipeline_dir <- args[1]
 pipeline_dir <- sub("/+$", "", pipeline_dir)

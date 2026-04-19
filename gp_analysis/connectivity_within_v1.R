@@ -41,6 +41,7 @@ lim_nodes <- atlas$id[which(grepl("Limbic", names17, ignore.case = TRUE))]
 van_nodes <- atlas$id[which(grepl("SalVentAttn", names17, ignore.case = TRUE))]
 vis_nodes <- atlas$id[which(grepl("Vis", names17, ignore.case = TRUE))]
 som_nodes <- atlas$id[which(grepl("SomMot", names17, ignore.case = TRUE))]
+tmp_nodes <- atlas$id[which(grepl("TempPar", names17, ignore.case = TRUE))]
 
 ## === DMN (anterior / posterior) node indices ===
 dmn_ant_idx <- which(
@@ -174,9 +175,9 @@ mean_within_conn <- function(m) {
 mean_within_conn_z <- function(m) {
   if (is.null(m)) return(NA_real_)
   if (!is.matrix(m)) m <- as.matrix(m)
-  vals  <- m[upper.tri(m, diag = FALSE)]
-  zvals <- atanh(vals)
-  mean(zvals, na.rm = TRUE)
+  vals <- m[upper.tri(m, diag = FALSE)]
+  vals <- pmin(pmax(vals, -0.999999), 0.999999) # clamp
+  mean(atanh(vals), na.rm = TRUE)
 }
 
 mean_between_conn <- function(m) {
@@ -340,6 +341,12 @@ cat("\n========== SOM ==========\n")
 ad_som <- setNames(lapply(AD_subjects, get_within_block, nodes = som_nodes, label = "som"), AD_subjects)
 cn_som <- setNames(lapply(CN_subjects, get_within_block, nodes = som_nodes, label = "som"), CN_subjects)
 all_rows[["som"]] <- run_analysis("som", ad_som, cn_som, mean_within_conn, mean_within_conn_z)
+
+## --- TMP ---
+cat("\n========== TMP ==========\n")
+ad_tmp <- setNames(lapply(AD_subjects, get_within_block, nodes = tmp_nodes, label = "tmp"), AD_subjects)
+cn_tmp <- setNames(lapply(CN_subjects, get_within_block, nodes = tmp_nodes, label = "tmp"), CN_subjects)
+all_rows[["tmp"]] <- run_analysis("tmp", ad_tmp, cn_tmp, mean_within_conn, mean_within_conn_z)
 
 ## --- DMN anterior-posterior (between-block) ---
 cat("\n======= DMN_ANTPOST =======\n")
