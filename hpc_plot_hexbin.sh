@@ -17,7 +17,7 @@ micromamba activate stats
 cd "/scratch-shared/${USER}"
 
 STATS_NC="/scratch-shared/${USER}/results/ds_oasis_stats.nc"
-PLOTS_DIR="/scratch-shared/${USER}/plots_exploratory"
+PLOTS_DIR="/scratch-shared/${USER}/plots_hexbin"
 
 mkdir --parents "${PLOTS_DIR}"
 

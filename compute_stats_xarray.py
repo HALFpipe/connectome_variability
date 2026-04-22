@@ -13,6 +13,7 @@ import argparse
 import time
 from pathlib import Path
 
+import numpy as np
 import xarray as xr
 
 def _stats_path(output_dir, dataset_name):
@@ -20,7 +21,7 @@ def _stats_path(output_dir, dataset_name):
 
 
 def compute_stats(ds):
-    """Compute variability IQR, STD, mean r, median r"""
+    """Compute variability IQR, STD, mean r, median r, and 1-ICC."""
     fc = ds.functional_connectivity
 
     print(f"Computing statistics over {dict(ds.sizes)} ...")
@@ -30,11 +31,20 @@ def compute_stats(ds):
     iqr = quantiles.sel(quantile=0.75, drop=True) - quantiles.sel(quantile=0.25, drop=True)
     median_r = quantiles.sel(quantile=0.5, drop=True)
 
+    # 1 - ICC ≈ Var(iterations) / Var(total), computed on Fisher z-transformed correlations
+    fc_z = np.arctanh(fc.clip(-0.9999, 0.9999))
+    # Var(iterations): average within-subject variance across iterations
+    var_within = fc_z.var(dim="iteration", skipna=True).mean(dim="subject", skipna=True)
+    # Var(total): variance of the full (subject × iteration) matrix per cell/pipeline
+    var_total = fc_z.var(dim=("subject", "iteration"), skipna=True)
+    one_minus_icc = var_within / var_total
+
     stats = xr.Dataset({
         "iqr": iqr,
         "std": fc.std(dim="iteration", skipna=True),
         "mean_r": fc.mean(dim="iteration", skipna=True),
         "median_r": median_r,
+        "one_minus_icc": one_minus_icc,
     })
 
     # Force computation if backed by Dask
@@ -99,8 +109,9 @@ def main():
 
         cluster = LocalCluster(
             n_workers=args.n_workers,
-            threads_per_worker=4,
+            threads_per_worker=2,
             processes=True,
+            memory_limit="14GiB",
             dashboard_address="localhost:0",
         )
         client = Client(cluster)
@@ -122,7 +133,7 @@ def main():
     output_path = save_stats(stats_ds, args.output_dir, dataset_name)
 
     # --- Sanity checks ---
-    expected_vars = {"iqr", "std", "mean_r", "median_r"}
+    expected_vars = {"iqr", "std", "mean_r", "median_r", "one_minus_icc"}
     actual_vars = set(stats_ds.data_vars)
     assert expected_vars == actual_vars, (
         f"Expected variables {expected_vars}, got {actual_vars}"

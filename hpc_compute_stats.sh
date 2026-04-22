@@ -24,4 +24,4 @@ python -u compute_stats_xarray.py "${INPUT}" \
     --output-dir "${OUTPUT_DIR}" \
     --dataset-name ds_oasis \
     --use-dask \
-    --n-workers 16
+    --n-workers 8
