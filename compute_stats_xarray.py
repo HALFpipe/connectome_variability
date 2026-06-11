@@ -1,7 +1,7 @@
 """
 Compute pipeline variability statistics (IQR, STD, mean r, median r) from
 xarray connectivity data using vectorised operations. Works for both ds_fm and oasis datasets. 
-All four statistics are computed across the iteration dimension and saved as a
+All four statistics are computed across the repetition dimension and saved as a
 NetCDF file.
 
 Examples:
@@ -22,27 +22,27 @@ def _stats_path(output_dir, dataset_name):
 
 def compute_stats(ds):
     """Compute variability IQR, STD, mean r, median r, and 1-ICC."""
-    fc = ds.functional_connectivity
+    fc = ds["functional-connectivity"]
 
     print(f"Computing statistics over {dict(ds.sizes)} ...")
     t0 = time.perf_counter()
 
-    quantiles = fc.quantile([0.25, 0.5, 0.75], dim="iteration")
+    quantiles = fc.quantile([0.25, 0.5, 0.75], dim="repetition")
     iqr = quantiles.sel(quantile=0.75, drop=True) - quantiles.sel(quantile=0.25, drop=True)
     median_r = quantiles.sel(quantile=0.5, drop=True)
 
-    # 1 - ICC ≈ Var(iterations) / Var(total), computed on Fisher z-transformed correlations
+    # 1 - ICC ≈ Var(repetitions) / Var(total), computed on Fisher z-transformed correlations
     fc_z = np.arctanh(fc.clip(-0.9999, 0.9999))
-    # Var(iterations): average within-subject variance across iterations
-    var_within = fc_z.var(dim="iteration", skipna=True).mean(dim="subject", skipna=True)
-    # Var(total): variance of the full (subject × iteration) matrix per cell/pipeline
-    var_total = fc_z.var(dim=("subject", "iteration"), skipna=True)
+    # Var(repetitions): average within-subject variance across repetitions
+    var_within = fc_z.var(dim="repetition", skipna=True).mean(dim="subject", skipna=True)
+    # Var(total): variance of the full (subject × repetition) matrix per cell/pipeline
+    var_total = fc_z.var(dim=("subject", "repetition"), skipna=True)
     one_minus_icc = var_within / var_total
 
     stats = xr.Dataset({
         "iqr": iqr,
-        "std": fc.std(dim="iteration", skipna=True),
-        "mean_r": fc.mean(dim="iteration", skipna=True),
+        "std": fc.std(dim="repetition", skipna=True),
+        "mean_r": fc.mean(dim="repetition", skipna=True),
         "median_r": median_r,
         "one_minus_icc": one_minus_icc,
     })
@@ -119,7 +119,7 @@ def main():
 
         ds = xr.open_dataset(
             input_path,
-            chunks={"iteration": -1, "subject": "auto", "pipeline": "auto", "cell": "auto"},
+            chunks={"repetition": -1, "subject": "auto", "pipeline": "auto", "cell": "auto"},
         )
     else:
         ds = xr.open_dataset(input_path)
@@ -142,8 +142,8 @@ def main():
     assert "subject" in stats_ds.dims, "Missing 'subject' dimension"
     assert "pipeline" in stats_ds.dims, "Missing 'pipeline' dimension"
     assert "cell" in stats_ds.dims, "Missing 'cell' dimension"
-    assert "iteration" not in stats_ds.dims, (
-        "'iteration' dim should have been reduced"
+    assert "repetition" not in stats_ds.dims, (
+        "'repetition' dim should have been reduced"
     )
 
     assert stats_ds.sizes["subject"] == len(subjects), "Subject count mismatch"

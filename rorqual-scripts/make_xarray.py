@@ -1,3 +1,7 @@
+## check with lea for
+#  bash script to submit this.
+# how long does it take
+
 import multiprocessing
 import sys
 import tarfile

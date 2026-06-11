@@ -26,9 +26,3 @@ python -u plot_rankings.py \
     --metric iqr \
     --plot-dir "${PLOT_DIR}" \
     --overall-only
-
-python -u plot_rankings.py \
-    --stats-nc "${STATS_NC}" \
-    --metric std \
-    --plot-dir "${PLOT_DIR}" \
-    --overall-only
