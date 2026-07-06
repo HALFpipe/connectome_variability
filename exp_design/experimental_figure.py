@@ -364,13 +364,13 @@ def _beeswarm_jitter(data, width=0.3, n_bins=25):
 
 def draw_beeswarm(ax):
     rng = np.random.default_rng(42)
-    pipelines = ["Pipeline 1", "Pipeline 2", "Pipeline 3"]
+    pipelines = ["Pipeline with\nno variability", "Pipeline with\nsome variability", "Pipeline with\nhigh variability"]
     pipe_colors = [VENN_COLORS[1], VENN_COLORS[3], VENN_COLORS[0]]  # blue, red, yellow
     pipe_edge = ["#1a5fcc", "#b02a38", "#cc8f00"]
 
     # Pattern: 1 = mostly above line, 2 = all below line, 3 = spread around line
     sig_line = -np.log10(0.05)  # ≈ 1.3
-    data_a = rng.normal(sig_line + 2.5, 0.3, 100)   # well above
+    data_a = np.full(100, sig_line + 1.5) + rng.uniform(-0.02, 0.02, 100)  # nearly no spread
     data_b = rng.normal(sig_line - 0.7, 0.25, 100)   # all below
     data_c = np.concatenate(
         [
@@ -500,16 +500,15 @@ def prepare_brain_data():
 def draw_brains(fig, dmn_img, thal_img, specs):
     VMIN, VMAX = 2.0, 7.0
     mni = datasets.load_mni152_template(resolution=1)
-    cmap_blue = LinearSegmentedColormap.from_list(
-        "custom_blue",
-        [
-            (0.0, "#000066"),
-            (0.2, "#0033cc"),
-            (0.4, "#0077ff"),
-            (0.6, "#00ccff"),
-            (0.8, "#88eeff"),
-            (1.0, "#eeffff"),
-        ],
+
+    cmap_red = LinearSegmentedColormap.from_list(
+        "custom_red",
+        ["#4a0000", "#8b0000", "#cc2222", "#e65555", "#ff9999", "#ffe5e5"],
+        N=256,
+    )
+    cmap_purple = LinearSegmentedColormap.from_list(
+        "custom_purple",
+        ["#1a0033", "#3d0077", "#6622aa", "#8338EC", "#b580f5", "#e5d5ff"],
         N=256,
     )
 
@@ -524,14 +523,14 @@ def draw_brains(fig, dmn_img, thal_img, specs):
         dim=-0.3,
     )
 
-    for pos, img in zip(specs, [dmn_img, thal_img]):
+    for pos, img, cmap in zip(specs, [dmn_img, thal_img], [cmap_red, cmap_purple]):
         ax = fig.add_axes(pos)
         plotting.plot_stat_map(
             img,
             bg_img=mni,
             display_mode="x",
             cut_coords=[-7],
-            cmap=cmap_blue,
+            cmap=cmap,
             axes=ax,
             figure=fig,
             **stat_kw,
@@ -657,13 +656,13 @@ def main():
     draw_cards(
         fig,
         items=[
-            ("4subs", None, "#3A86FF"),
-            ("OASIS-3", None, DISEASE_COLOR),
-            ("CNP", None, "#8338EC"),
+            ("4subs", "n = 4", "#3A86FF"),
+            ("OASIS-3", "n = 86 Alzheimer's disease (AD)\nn = 86 Healthy control (HC)", DISEASE_COLOR),
+            ("CNP", "n = xx Schizophrenia (SCZ)\nn = xx HC", "#8338EC"),
         ],
-        y_start=ROW_A_TITLE_Y - 0.065,
-        spacing=0.042,
-        card_h=0.032,
+        y_start=ROW_A_TITLE_Y - 0.050,
+        spacing=0.085,
+        card_h=0.070,
     )
 
     # ── Venn diagram ─────────────────────────────────────────
@@ -676,7 +675,7 @@ def main():
         ha="center",
         va="top",
     )
-    ax_venn = fig.add_axes([0.18, 0.58, 0.17, 0.36])
+    ax_venn = fig.add_axes([0.18, 0.65, 0.17, 0.26])
     draw_venn(ax_venn)
 
     # ×100 circle below venn (same size as Row B)
@@ -685,7 +684,7 @@ def main():
 
     # ── Title above connectivity grid ────────────────────────
     fig.text(
-        0.54, ROW_A_TITLE_Y,
+        0.50, ROW_A_TITLE_Y,
         "25 × 100 = 2500 matrices per participant",
         fontsize=TITLE_SIZE,
         fontweight="bold",
@@ -695,12 +694,12 @@ def main():
     )
 
     # ── Connectivity matrix grid ────────────────────────────
-    draw_connectivity_grid(fig, ds, x0=0.44, y0=0.53, width=0.28, height=0.40)
+    draw_connectivity_grid(fig, ds, x0=0.40, y0=0.53, width=0.28, height=0.40)
 
     # ── Histograms ───────────────────────────────────────────
     fig.text(
         0.84, ROW_A_TITLE_Y,
-        "Distribution of connectivity values",
+        "Distribution of FC values\nof PCC/mPFC connection",
         fontsize=TITLE_SIZE,
         fontweight="bold",
         ha="center",
@@ -708,6 +707,10 @@ def main():
     )
     ax_hist = fig.add_axes([0.71, 0.555, 0.26, 0.37])
     draw_histograms(ax_hist, ds)
+
+    # ── Row A arrows (same positions/length as Row B) ─────
+    flow_arrow(fig, 0.355, 0.74, 0.395, 0.74)  # venn → connectivity
+    flow_arrow(fig, 0.635, 0.74, 0.675, 0.74)  # connectivity → histograms
 
     # ═════════════════════════════════════════════════════════
     # ROW B
@@ -734,8 +737,8 @@ def main():
             ("Alzheimer's disease (AD)", "default mode network\ndysconnectivity", DISEASE_COLOR),
             ("Schizophrenia (SCZ)", "cortico-thalamic\ndysconnectivity", "#8338EC"),
         ],
-        y_start=ROW_B_TITLE_Y - 0.065,
-        spacing=0.085,
+        y_start=0.3925,
+        spacing=0.22,
         card_h=0.075,
     )
 
@@ -768,8 +771,16 @@ def main():
     ]
     draw_brains(fig, dmn_img, thal_img, brain_specs)
 
+    # ── Arrows: cards → brains (horizontal) ─────────────────
+    gap_mid = (CARD_X + CARD_W + brain_x) / 2 + 0.01
+    arrow_half = 0.01
+    ad_cy = brain_top_y + brain_h / 2
+    scz_cy = brain_bot_y + brain_h / 2
+    flow_arrow(fig, gap_mid - arrow_half, ad_cy, gap_mid + arrow_half, ad_cy)
+    flow_arrow(fig, gap_mid - arrow_half, scz_cy, gap_mid + arrow_half, scz_cy)
+
     # ── Arrow → t-test ───────────────────────────────────────
-    flow_arrow(fig, 0.34, 0.25, 0.38, 0.25)  # → t-test
+    flow_arrow(fig, 0.355, 0.25, 0.395, 0.25)  # → t-test
 
     # ── T-test illustration ──────────────────────────────────
     fig.text(
@@ -784,22 +795,22 @@ def main():
     draw_ttest(ax_ttest)
 
     # ── ×100 repetition circle (same style as Row A) ──────
-    ax_rep_b = fig.add_axes([0.465, -0.005, 0.09, 0.15])
+    ax_rep_b = fig.add_axes([0.455, -0.005, 0.09, 0.15])
     draw_repetition_circle(ax_rep_b)
 
     # ── Arrow → beeswarm ─────────────────────────────────────
-    flow_arrow(fig, 0.62, 0.25, 0.66, 0.25)  # → beeswarm
+    flow_arrow(fig, 0.635, 0.25, 0.675, 0.25)  # → beeswarm
 
     # ── Beeswarm ─────────────────────────────────────────────
     fig.text(
         0.84, ROW_B_TITLE_Y,
-        "Hypothesized patterns",
+        "Possible between-group differences",
         fontsize=TITLE_SIZE,
         fontweight="bold",
         ha="center",
         va="top",
     )
-    ax_bee = fig.add_axes([0.71, 0.04, 0.26, 0.39])
+    ax_bee = fig.add_axes([0.71, 0.06, 0.26, 0.35])
     draw_beeswarm(ax_bee)
 
     # ── Save ─────────────────────────────────────────────────
