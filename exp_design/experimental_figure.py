@@ -16,7 +16,14 @@ import nibabel as nib
 import numpy as np
 import xarray as xr
 from matplotlib.colors import LinearSegmentedColormap
-from matplotlib.patches import Arc, Ellipse, FancyArrowPatch, FancyBboxPatch, Polygon
+from matplotlib.patches import (
+    Arc,
+    Ellipse,
+    FancyArrowPatch,
+    FancyBboxPatch,
+    Polygon,
+    Rectangle,
+)
 from nilearn import datasets, image, plotting
 from scipy import stats
 
@@ -29,10 +36,10 @@ plt.rcParams.update(
     }
 )
 
-TITLE_SIZE = 16
-LABEL_SIZE = 12
-SMALL_SIZE = 9
-PANEL_LABEL_SIZE = 24
+TITLE_SIZE = 17
+LABEL_SIZE = 13
+SMALL_SIZE = 10
+PANEL_LABEL_SIZE = 26
 
 ROW_BG = "#FFFFFF"
 BORDER_COLOR = "#CCCCCC"
@@ -88,14 +95,9 @@ def draw_venn(ax):
         ax.add_patch(
             Ellipse(
                 (cx, cy),
-                w,
-                h,
-                angle=ang,
-                facecolor=color,
-                alpha=0.25,
-                edgecolor=color,
-                lw=1.5,
-                zorder=1,
+                w, h, angle=ang, facecolor=color,
+                alpha=0.25, edgecolor=color,
+                lw=1.5, zorder=1,
             )
         )
         lx = 0.5 + 1.35 * (anchor[0] - 0.5)
@@ -121,20 +123,12 @@ def draw_repetition_circle(ax):
     ax.axis("off")
 
     ax.add_patch(
-        plt.Circle(
-            (0, 0), 0.85, facecolor="#D6E6F5", edgecolor="#444444", lw=2.5, zorder=2
-        )
+        plt.Circle((0, 0), 0.85, facecolor="#D6E6F5", edgecolor="#444444", lw=2.5, zorder=2)
     )
     ax.text(
-        0,
-        0,
-        "×100",
-        fontsize=TITLE_SIZE + 6,
-        fontweight="bold",
-        ha="center",
-        va="center",
-        color="#333333",
-        zorder=3,
+        0, 0, "×100",
+        fontsize=TITLE_SIZE + 6, fontweight="bold",
+        ha="center", va="center", color="#333333", zorder=3,
     )
 
     for start in [20, 140, 260]:
@@ -211,8 +205,6 @@ def _draw_circles_vertical(fig, x, y, n=3, spacing=0.014, size=7, color="#333355
 
 def draw_connectivity_grid(fig, ds, x0, y0, width, height):
     pipe_indices = [0, 24]
-    top_rep_indices = [0, 1]
-    bottom_rep_indices = [98]
     subject_idx = 0
     n_regions = 40
     n_cells = n_regions * (n_regions - 1) // 2
@@ -220,15 +212,16 @@ def draw_connectivity_grid(fig, ds, x0, y0, width, height):
     col_gap = width * 0.04
     mat_side = (width - col_gap) / 2
     col_overlap = mat_side * 0.35
-    row_overlap = mat_side * 0.28
+    stack_overlap = mat_side * 0.20
 
-    top_block_h = mat_side + row_overlap
-    bot_block_h = mat_side
-    available_gap = height - top_block_h - bot_block_h - 0.02
+    # Layout: top = clean single row, bottom = 3 stacked matrices
+    top_h = mat_side
+    stack_h = mat_side + 2 * stack_overlap
+    available_gap = height - top_h - stack_h - 0.02
     gap_h = max(available_gap, 0.03)
 
     bot_y = y0
-    gap_y = bot_y + bot_block_h
+    gap_y = bot_y + stack_h
     top_y = gap_y + gap_h
 
     def col_x(col):
@@ -236,33 +229,30 @@ def draw_connectivity_grid(fig, ds, x0, y0, width, height):
             return x0
         return x0 + mat_side - col_overlap + col_gap
 
-    def _place_tri(col, rep_idx, y_base):
-        ax = fig.add_axes([col_x(col), y_base, mat_side, mat_side])
+    def _place_tri(pipe_idx, rep_idx, x, y_base):
+        ax = fig.add_axes([x, y_base, mat_side, mat_side])
         cell_vals = ds.functional_connectivity.isel(
             iteration=rep_idx,
-            pipeline=pipe_indices[col],
+            pipeline=pipe_idx,
             subject=subject_idx,
         ).values[:n_cells]
         mat = _build_lower_tri_matrix(cell_vals, n_regions)
         _draw_single_triangle(ax, mat, n_regions)
 
-    for row, rep_idx in enumerate(top_rep_indices):
-        y_base = top_y + top_block_h - mat_side - row * row_overlap
-        for col in range(2):
-            _place_tri(col, rep_idx, y_base)
-
+    # ── Top row: clean single row, 2 pipelines (repetition 1) ──
     for col in range(2):
-        _place_tri(col, bottom_rep_indices[0], bot_y)
+        _place_tri(pipe_indices[col], 0, col_x(col), top_y)
 
-    # ── Vertical dots in the gap (one set per column) ───────
-    tri_cx_0 = col_x(0) + mat_side * 0.35
-    tri_cx_1 = col_x(1) + mat_side * 0.50
-    gap_center_y = gap_y + gap_h * 0.15
-    _draw_circles_vertical(fig, tri_cx_0, gap_center_y, n=3, spacing=0.007, size=4, color="#777777")
-    _draw_circles_vertical(fig, tri_cx_1, gap_center_y, n=3, spacing=0.007, size=4, color="#777777")
+    # ── Bottom: 3 stacked matrices per column (showing repetitions) ──
+    for col in range(2):
+        for i, rep_idx in enumerate([0, 1, 98]):
+            y_base = bot_y + stack_h - mat_side - i * stack_overlap
+            _place_tri(pipe_indices[col], rep_idx, col_x(col), y_base)
 
     # ── Column labels ────────────────────────────────────────
-    label_y = top_y + top_block_h + 0.008
+    tri_cx_0 = col_x(0) + mat_side * 0.50
+    tri_cx_1 = col_x(1) + mat_side * 0.50
+    label_y = top_y + mat_side + 0.008
     hdots_x = (tri_cx_0 + tri_cx_1) / 2
 
     fig.text(tri_cx_0, label_y, "pipeline 1",
@@ -272,14 +262,40 @@ def draw_connectivity_grid(fig, ds, x0, y0, width, height):
              fontsize=SMALL_SIZE, ha="center", va="bottom", color="#444444")
 
     # ── Row labels ───────────────────────────────────────────
-    top_label_y = top_y + top_block_h * 0.65
-    bot_label_y = bot_y + bot_block_h * 0.50
+    top_label_y = top_y + mat_side * 0.50
     label_x = col_x(0) + 0.002
-
     fig.text(label_x, top_label_y, "repetition 1",
              fontsize=SMALL_SIZE - 1, ha="right", va="center", color="#444444")
+
+    bot_label_y = bot_y + stack_h * 0.25
     fig.text(label_x, bot_label_y, "repetition 100",
              fontsize=SMALL_SIZE - 1, ha="right", va="center", color="#444444")
+
+    # ── Vertical dots (one per column) ────────────────────────
+    gap_center_y = gap_y + gap_h * 0.15
+    _draw_circles_vertical(fig, tri_cx_0, gap_center_y, n=3, spacing=0.007, size=4, color="#777777")
+    _draw_circles_vertical(fig, tri_cx_1, gap_center_y, n=3, spacing=0.007, size=4, color="#777777")
+
+    # ── Rectangle around top row + label ("standard multiverse") ──
+    rx0 = label_x - 0.040
+    rx1 = col_x(1) + mat_side + 0.006
+    ry0 = top_y - 0.008
+    ry1 = label_y + 0.018
+
+    fig.add_artist(Rectangle(
+        (rx0, ry0), rx1 - rx0, ry1 - ry0,
+        transform=fig.transFigure,
+        facecolor="none", edgecolor="#1a5fcc", lw=1.5, ls="--",
+        clip_on=False, zorder=0,
+    ))
+
+    # "standard multiverse" outside the box, to the right
+    fig.text(
+        rx1 + 0.010, (ry0 + ry1) / 2,
+        "standard\nmultiverse",
+        fontsize=SMALL_SIZE, ha="left", va="center",
+        color="#1a5fcc", fontstyle="italic",
+    )
 
 
 # ─── Histograms (real data) ──────────────────────────────────
@@ -319,24 +335,14 @@ def draw_ttest(ax):
     # Labels above peaks
     peak_y = stats.norm.pdf(mu_d, mu_d, sigma)
     ax.text(
-        mu_d,
-        peak_y * 1.08,
-        "Group with\ndisease",
-        ha="center",
-        va="bottom",
-        fontsize=LABEL_SIZE,
-        color=DISEASE_COLOR,
-        fontweight="bold",
+        mu_d, peak_y * 1.08, "Group with\ndisease",
+        ha="center", va="bottom", fontsize=LABEL_SIZE,
+        color=DISEASE_COLOR, fontweight="bold",
     )
     ax.text(
-        mu_c,
-        peak_y * 1.08,
-        "Control\ngroup",
-        ha="center",
-        va="bottom",
-        fontsize=LABEL_SIZE,
-        color=CONTROL_COLOR,
-        fontweight="bold",
+        mu_c, peak_y * 1.08, "Control\ngroup",
+        ha="center", va="bottom", fontsize=LABEL_SIZE,
+        color=CONTROL_COLOR, fontweight="bold",
     )
 
     ax.set_xlim(-0.15, 0.85)
@@ -462,27 +468,17 @@ def prepare_brain_data():
         )
     dmn_img = image.new_img_like(atlas_img, dmn_map)
 
-    # ── Cortico-thalamic dysconnectivity (HC > SCZ) ──────────
+    # ── Thalamo-sensory dysconnectivity (HC > SCZ) ───────────
+    # Sensory targets of the updated_gp `thalamus_sensory` contrast:
+    # Schaefer visual (Vis*) and somatomotor (SomMot*) parcels.
     thal_map = np.zeros(atlas_data.shape, dtype=np.float64)
     for idx in range(1, 401):
-        label = atlas_labels.get(idx, "")
-        net = get_network(label)
-        if net not in (
-            "SomMotA",
-            "SomMotB",
-            "VisCent",
-            "VisPeri",
-            "DorsAttnA",
-            "DorsAttnB",
-        ):
+        net = get_network(atlas_labels.get(idx, ""))
+        if net not in ("SomMotA", "SomMotB", "VisCent", "VisPeri"):
             continue
         rng_i = np.random.default_rng(idx + 1000)
-        if net.startswith("SomMot"):
-            score = 5.5 + rng_i.uniform(-0.5, 1.0)
-        elif net.startswith("Vis"):
-            score = 4.5 + rng_i.uniform(-0.5, 1.0)
-        else:
-            score = 4.0 + rng_i.uniform(-0.3, 0.8)
+        base = 5.5 if net.startswith("SomMot") else 4.5
+        score = base + rng_i.uniform(-0.5, 1.0)
         thal_map[atlas_data == idx] = np.clip(score, 2.0, 7.0)
 
     ho_sub = datasets.fetch_atlas_harvard_oxford("sub-maxprob-thr25-1mm")
@@ -658,7 +654,7 @@ def main():
         items=[
             ("4subs", "n = 4", "#3A86FF"),
             ("OASIS-3", "n = 86 Alzheimer's disease (AD)\nn = 86 Healthy control (HC)", DISEASE_COLOR),
-            ("CNP", "n = xx Schizophrenia (SCZ)\nn = xx HC", "#8338EC"),
+            ("CNP", "n = 38 Schizophrenia (SCZ)\nn = 91 HC", "#8338EC"),
         ],
         y_start=ROW_A_TITLE_Y - 0.050,
         spacing=0.085,
@@ -667,50 +663,37 @@ def main():
 
     # ── Venn diagram ─────────────────────────────────────────
     fig.text(
-        0.27,
-        ROW_A_TITLE_Y,
-        "25 preprocessing pipelines",
-        fontsize=TITLE_SIZE,
-        fontweight="bold",
-        ha="center",
-        va="top",
+        0.25, ROW_A_TITLE_Y, "25 preprocessing pipelines",
+        fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top",
     )
-    ax_venn = fig.add_axes([0.18, 0.65, 0.17, 0.26])
+    ax_venn = fig.add_axes([0.16, 0.65, 0.17, 0.26])
     draw_venn(ax_venn)
 
     # ×100 circle below venn (same size as Row B)
-    ax_rep = fig.add_axes([0.22, 0.50, 0.09, 0.15])
+    ax_rep = fig.add_axes([0.20, 0.50, 0.09, 0.15])
     draw_repetition_circle(ax_rep)
 
     # ── Title above connectivity grid ────────────────────────
     fig.text(
-        0.50, ROW_A_TITLE_Y,
-        "25 × 100 = 2500 matrices per participant",
-        fontsize=TITLE_SIZE,
-        fontweight="bold",
-        ha="center",
-        va="top",
-        color="#333333",
+        0.50, ROW_A_TITLE_Y, "25 × 100 = 2500 matrices per participant",
+        fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top",
     )
 
     # ── Connectivity matrix grid ────────────────────────────
-    draw_connectivity_grid(fig, ds, x0=0.40, y0=0.53, width=0.28, height=0.40)
+    draw_connectivity_grid(fig, ds, x0=0.40, y0=0.53, width=0.24, height=0.38)
 
     # ── Histograms ───────────────────────────────────────────
     fig.text(
         0.84, ROW_A_TITLE_Y,
-        "Distribution of FC values\nof PCC/mPFC connection",
-        fontsize=TITLE_SIZE,
-        fontweight="bold",
-        ha="center",
-        va="top",
+        "Distribution of FC values of PCC/mPFC connection \nfor icaAromaMotionParameters pipeline",
+        fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top",
     )
     ax_hist = fig.add_axes([0.71, 0.555, 0.26, 0.37])
     draw_histograms(ax_hist, ds)
 
     # ── Row A arrows (same positions/length as Row B) ─────
     flow_arrow(fig, 0.355, 0.74, 0.395, 0.74)  # venn → connectivity
-    flow_arrow(fig, 0.635, 0.74, 0.675, 0.74)  # connectivity → histograms
+    flow_arrow(fig, 0.61, 0.74, 0.65, 0.74)  # connectivity → histograms
 
     # ═════════════════════════════════════════════════════════
     # ROW B
@@ -721,21 +704,16 @@ def main():
 
     # ── Case-control disease cards ─────────────────────────────
     fig.text(
-        0.047,
-        ROW_B_TITLE_Y,
-        "Case-control\ncomparisons",
-        fontsize=TITLE_SIZE,
-        fontweight="bold",
-        va="top",
-        linespacing=1.3,
-        color="#222222",
+        0.047, ROW_B_TITLE_Y, "Case-control\ncomparisons",
+        fontsize=TITLE_SIZE, fontweight="bold", va="top",
+        linespacing=1.3, color="#222222",
     )
 
     draw_cards(
         fig,
         items=[
             ("Alzheimer's disease (AD)", "default mode network\ndysconnectivity", DISEASE_COLOR),
-            ("Schizophrenia (SCZ)", "cortico-thalamic\ndysconnectivity", "#8338EC"),
+            ("Schizophrenia (SCZ)", "thalamus-sensory \ndysconnectivity", "#8338EC"),
         ],
         y_start=0.3925,
         spacing=0.22,
@@ -747,23 +725,15 @@ def main():
     brain_x = 0.18
     # Top brain: HC > AD
     fig.text(
-        brain_x + brain_w / 2, ROW_B_TITLE_Y,
-        "HC > AD",
-        fontsize=TITLE_SIZE,
-        fontweight="bold",
-        ha="center",
-        va="top",
+        brain_x + brain_w / 2, ROW_B_TITLE_Y, "HC > AD",
+        fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top",
     )
     brain_top_y = 0.27
     # Bottom brain: HC > SCZ
     brain_bot_y = 0.05
     fig.text(
-        brain_x + brain_w / 2, brain_top_y - 0.01,
-        "HC > SCZ",
-        fontsize=TITLE_SIZE,
-        fontweight="bold",
-        ha="center",
-        va="top",
+        brain_x + brain_w / 2, brain_top_y - 0.01, "HC > SCZ",
+        fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top",
     )
     brain_specs = [
         [brain_x, brain_top_y, brain_w, brain_h],
@@ -784,12 +754,8 @@ def main():
 
     # ── T-test illustration ──────────────────────────────────
     fig.text(
-        0.50, ROW_B_TITLE_Y,
-        "Statistical test",
-        fontsize=TITLE_SIZE,
-        fontweight="bold",
-        ha="center",
-        va="top",
+        0.50, ROW_B_TITLE_Y, "Statistical test",
+        fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top",
     )
     ax_ttest = fig.add_axes([0.40, 0.16, 0.20, 0.22])
     draw_ttest(ax_ttest)
@@ -799,16 +765,12 @@ def main():
     draw_repetition_circle(ax_rep_b)
 
     # ── Arrow → beeswarm ─────────────────────────────────────
-    flow_arrow(fig, 0.635, 0.25, 0.675, 0.25)  # → beeswarm
+    flow_arrow(fig, 0.61, 0.25, 0.65, 0.25)  # → beeswarm
 
     # ── Beeswarm ─────────────────────────────────────────────
     fig.text(
-        0.84, ROW_B_TITLE_Y,
-        "Possible between-group differences",
-        fontsize=TITLE_SIZE,
-        fontweight="bold",
-        ha="center",
-        va="top",
+        0.84, ROW_B_TITLE_Y, "Possible between-group differences",
+        fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top",
     )
     ax_bee = fig.add_axes([0.71, 0.06, 0.26, 0.35])
     draw_beeswarm(ax_bee)
