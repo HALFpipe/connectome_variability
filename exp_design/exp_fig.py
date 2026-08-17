@@ -41,10 +41,15 @@ plt.rcParams.update(
     }
 )
 
-TITLE_SIZE = 17
-LABEL_SIZE = 13
-SMALL_SIZE = 10
-PANEL_LABEL_SIZE = 26
+# Saved figure is squished to 80% of an A4 page's height (see FIG_H below).
+# TEXT_SCALE is kept separate (and larger) so text reads well on the
+# shorter page; spacing throughout the file was hand-tuned against it.
+HEIGHT_SCALE = 0.80
+TEXT_SCALE = 0.92
+TITLE_SIZE = 17 * TEXT_SCALE
+LABEL_SIZE = 13 * TEXT_SCALE
+SMALL_SIZE = 10 * TEXT_SCALE
+PANEL_LABEL_SIZE = 26 * TEXT_SCALE
 
 ROW_BG = "#FFFFFF"
 BORDER_COLOR = "#CCCCCC"
@@ -60,7 +65,7 @@ CELL_INDEX = 76626
 HIST_PIPELINE = "icaAromaMotionParameters"
 
 # ─── Portrait figure geometry ────────────────────────────────
-FIG_W, FIG_H = 14, 20
+FIG_W, FIG_H = 14, 20 * HEIGHT_SCALE
 FIG_ASPECT = FIG_W / FIG_H  # < 1 for portrait; square content needs h = w / FIG_ASPECT
 
 
@@ -226,12 +231,12 @@ def draw_connectivity_grid(fig, ds, x0, y0, width, height):
     mid_gap = width * 0.30  # empty middle column separates the two pipelines
     mat_w = (width - mid_gap) / 2
     mat_h = mat_w * FIG_ASPECT  # square on the page
-    stack_overlap = mat_h * 0.20
+    stack_overlap = mat_h * 0.15
 
     top_h = mat_h
     stack_h = mat_h + 2 * stack_overlap
     available_gap = height - top_h - stack_h - 0.02
-    gap_h = max(available_gap, 0.03)
+    gap_h = max(available_gap, 0.024)
 
     bot_y = y0
     gap_y = bot_y + stack_h
@@ -274,7 +279,7 @@ def draw_connectivity_grid(fig, ds, x0, y0, width, height):
              fontsize=SMALL_SIZE, ha="center", va="bottom", color="#444444")
 
     # Big dots (pipelines 2–24) aligned with the pipeline labels.
-    DOT_SIZE = 15
+    DOT_SIZE = 15 * TEXT_SCALE
     _draw_circles_horizontal(fig, mid_x, label_y + 0.006, n=3, spacing=0.020, size=DOT_SIZE, color="#555555")
 
     # ── Row labels (kept clear of the first column) ──────────
@@ -288,7 +293,7 @@ def draw_connectivity_grid(fig, ds, x0, y0, width, height):
              fontsize=SMALL_SIZE - 1, ha="right", va="center", color="#444444")
 
     # ── Vertical dots (repetitions) — same size as the big dots ──
-    gap_center_y = gap_y + gap_h * 0.22
+    gap_center_y = gap_y - gap_h * 0.20
     _draw_circles_vertical(fig, tri_cx_0, gap_center_y, n=3, spacing=0.013, size=DOT_SIZE, color="#555555")
     _draw_circles_vertical(fig, tri_cx_1, gap_center_y, n=3, spacing=0.013, size=DOT_SIZE, color="#555555")
 
@@ -589,7 +594,7 @@ CARD_W = 0.19
 
 
 def draw_cards(fig, items, y_start, spacing, card_h, card_x=CARD_X, card_w=CARD_W,
-               horizontal=False, name_size=LABEL_SIZE):
+               horizontal=False, name_size=LABEL_SIZE, desc_size=SMALL_SIZE):
     """Draw colored cards with left-edge accents.
 
     Parameters
@@ -642,7 +647,7 @@ def draw_cards(fig, items, y_start, spacing, card_h, card_x=CARD_X, card_w=CARD_
             )
             fig.text(
                 x_left + 0.008, y_bot + card_h - 0.026, desc,
-                fontsize=SMALL_SIZE, va="top", linespacing=1.3, color="#555555",
+                fontsize=desc_size, va="top", linespacing=1.3, color="#555555",
             )
 
 
@@ -701,33 +706,33 @@ def main():
         ],
         y_start=0.945,
         spacing=0.152,
-        card_h=0.048,
+        card_h=0.056,  # matches the case-control cards in column b
         card_x=0.030,
         card_w=0.143,
         horizontal=True,
+        name_size=LABEL_SIZE * 1.15,
+        desc_size=SMALL_SIZE * 1.15,
     )
-
-    flow_arrow(fig, CX_A, 0.888, CX_A, 0.858)  # datasets → pipelines
 
     # ── Preprocessing pipelines (venn + repetition circle) ───
     fig.text(
-        CX_A, 0.852, "25 preprocessing pipelines",
+        CX_A, 0.876, "25 preprocessing pipelines",
         fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top",
     )
     # Venn as large as the brain maps in column b.
-    ax_venn = fig.add_axes([0.045, 0.650, 0.220, 0.195])
+    ax_venn = fig.add_axes([0.045, 0.658, 0.220, 0.195])
     draw_venn(ax_venn)
 
     # ×100 repetition circle sits beside the venn (same row).
-    ax_rep = fig.add_axes([0.315, 0.708, 0.115, 0.078])
+    ax_rep = fig.add_axes([0.315, 0.716, 0.115, 0.078])
     draw_repetition_circle(ax_rep)
 
-    flow_arrow(fig, CX_A, 0.646, CX_A, 0.616)  # pipelines → matrices  (aligned with column b)
+    flow_arrow(fig, CX_A, 0.654, CX_A, 0.624)  # pipelines → matrices  (aligned with column b)
 
     # ── Connectivity matrix grid (centred within the column) ──
     fig.text(
-        CX_A, 0.610, "25 × 100 = 2500 matrices\nper participant",
-        fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top", linespacing=1.2,
+        CX_A, 0.610, "25 × 100 = 2500 matrices per participant",
+        fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top",
     )
     draw_connectivity_grid(fig, ds, x0=0.100, y0=0.305, width=0.31, height=0.24)
 
@@ -763,19 +768,21 @@ def main():
         card_x=0.530,
         card_w=0.215,
         horizontal=True,
+        name_size=LABEL_SIZE * 1.15,
+        desc_size=SMALL_SIZE * 1.15,
     )
 
     # ── Brain maps (side by side, tucked under the cards) ────
     brain_w, brain_h = 0.215, 0.200
-    brain_y = 0.650
+    brain_y = 0.657
     brain_left_x = 0.525
     brain_right_x = 0.760
     fig.text(
-        brain_left_x + brain_w / 2, 0.860, "HC > AD",
+        brain_left_x + brain_w / 2, 0.875, "HC > AD",
         fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top",
     )
     fig.text(
-        brain_right_x + brain_w / 2, 0.860, "HC > SCZ",
+        brain_right_x + brain_w / 2, 0.875, "HC > SCZ",
         fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top",
     )
     draw_brains(
@@ -786,7 +793,7 @@ def main():
         ],
     )
 
-    flow_arrow(fig, CX_B, 0.646, CX_B, 0.616)  # brains → t-test  (aligned with column a)
+    flow_arrow(fig, CX_B, 0.654, CX_B, 0.624)  # brains → t-test  (aligned with column a)
 
     # ── T-test illustration (spans the column, ×100 underneath) ──
     fig.text(
@@ -811,7 +818,7 @@ def main():
 
     # ── Save ─────────────────────────────────────────────────
     ds.close()
-    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "exp_fig_portrait.png")
+    out = os.path.join(os.path.dirname(os.path.abspath(__file__)), "exp_fig.png")
     fig.savefig(out, dpi=200, facecolor="white")
     print(f"Saved to {out}")
 
