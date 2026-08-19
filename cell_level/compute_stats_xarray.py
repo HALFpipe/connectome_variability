@@ -7,42 +7,79 @@ NetCDF file.
 Examples:
     python compute_stats_xarray.py data/ds_fm25.nc --output-dir results
     python compute_stats_xarray.py ds_oasis.nc --output-dir results --use-dask --n-workers 8
+    python compute_stats_xarray.py ds000030.nc --subjects ds000030_subjects.txt
 """
 
 import argparse
 import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import numpy as np
 import xarray as xr
 
+from utils import REPETITION_DIMS, connectivity_array, read_subject_list, select_subjects
+
+def chunks_for(ds):
+    """Dask chunks that keep the repetition dim whole, whatever it is called."""
+    _, rep = connectivity_array(ds)
+    return {rep: -1, "subject": "auto", "pipeline": "auto", "cell": "auto"}
+
+
 def _stats_path(output_dir, dataset_name):
     return Path(output_dir) / f"{dataset_name}_stats.nc"
 
 
+@contextmanager
+def dask_cluster(n_workers):
+    """Local Dask cluster, closed explicitly so workers do not linger at exit."""
+    from dask.distributed import Client, LocalCluster
+
+    cluster = LocalCluster(
+        n_workers=n_workers,
+        threads_per_worker=2,
+        processes=True,
+        memory_limit="14GiB",
+        dashboard_address="localhost:0",
+    )
+    client = Client(cluster)
+    print(f"Dask cluster: {n_workers} workers, dashboard: {client.dashboard_link}")
+    try:
+        yield client
+    finally:
+        client.close(timeout=60)
+        cluster.close(timeout=60)
+
+
 def compute_stats(ds):
     """Compute variability IQR, STD, mean r, median r, and 1-ICC."""
-    fc = ds["functional-connectivity"]
+    # Resolved rather than hard-coded so the small four-subject files, which
+    # spell these "functional_connectivity" and "iteration", go through exactly
+    # the same code path as the large ones.
+    fc, rep = connectivity_array(ds)
 
-    print(f"Computing statistics over {dict(ds.sizes)} ...")
+    print(f"Computing statistics over {dict(ds.sizes)} (repetition dim: {rep!r}) ...")
     t0 = time.perf_counter()
 
-    quantiles = fc.quantile([0.25, 0.5, 0.75], dim="repetition")
+    quantiles = fc.quantile([0.25, 0.5, 0.75], dim=rep)
     iqr = quantiles.sel(quantile=0.75, drop=True) - quantiles.sel(quantile=0.25, drop=True)
     median_r = quantiles.sel(quantile=0.5, drop=True)
 
     # 1 - ICC ≈ Var(repetitions) / Var(total), computed on Fisher z-transformed correlations
     fc_z = np.arctanh(fc.clip(-0.9999, 0.9999))
     # Var(repetitions): average within-subject variance across repetitions
-    var_within = fc_z.var(dim="repetition", skipna=True).mean(dim="subject", skipna=True)
+    var_within = fc_z.var(dim=rep, skipna=True).mean(dim="subject", skipna=True)
     # Var(total): variance of the full (subject × repetition) matrix per cell/pipeline
-    var_total = fc_z.var(dim=("subject", "repetition"), skipna=True)
-    one_minus_icc = var_within / var_total
+    var_total = fc_z.var(dim=("subject", rep), skipna=True)
+    # Cells without total variance (constant or all-NaN correlations) give 0/0, which
+    # NumPy reports as "invalid value encountered in divide". Masking the denominator
+    # makes those cells NaN by construction instead.
+    one_minus_icc = var_within / var_total.where(var_total > 0)
 
     stats = xr.Dataset({
         "iqr": iqr,
-        "std": fc.std(dim="repetition", skipna=True),
-        "mean_r": fc.mean(dim="repetition", skipna=True),
+        "std": fc.std(dim=rep, skipna=True),
+        "mean_r": fc.mean(dim=rep, skipna=True),
         "median_r": median_r,
         "one_minus_icc": one_minus_icc,
     })
@@ -86,6 +123,9 @@ def parse_args():
                         help="Directory for output NetCDF (default: results)")
     parser.add_argument("--dataset-name", type=str, default=None,
                         help="Name prefix for output file (default: input stem)")
+    parser.add_argument("--subjects", type=Path, default=None,
+                        help="Text file of subject IDs, one per line, to restrict the "
+                             "statistics to (default: every subject in the input)")
     parser.add_argument("--use-dask", action="store_true",
                         help="Use Dask for out-of-core computation (for large datasets)")
     parser.add_argument("--n-workers", type=int, default=4,
@@ -102,34 +142,33 @@ def main():
 
     dataset_name = args.dataset_name or input_path.stem
 
+    # Read before the cluster starts, so a missing or misspelt list fails now
+    # rather than after eight workers have come up.
+    wanted_subjects = read_subject_list(args.subjects) if args.subjects else None
+
     print(f"Loading dataset from {input_path}")
 
-    if args.use_dask:
-        from dask.distributed import Client, LocalCluster
-
-        cluster = LocalCluster(
-            n_workers=args.n_workers,
-            threads_per_worker=2,
-            processes=True,
-            memory_limit="14GiB",
-            dashboard_address="localhost:0",
-        )
-        client = Client(cluster)
-        print(f"Dask cluster: {args.n_workers} workers, dashboard: {client.dashboard_link}")
-
-        ds = xr.open_dataset(
-            input_path,
-            chunks={"repetition": -1, "subject": "auto", "pipeline": "auto", "cell": "auto"},
-        )
-    else:
+    with dask_cluster(args.n_workers) if args.use_dask else nullcontext():
         ds = xr.open_dataset(input_path)
+        if args.use_dask:
+            # Reopened once the dim names are known, so the repetition dim is
+            # never split across chunks regardless of how it is spelled.
+            chunks = chunks_for(ds)
+            ds.close()
+            ds = xr.open_dataset(input_path, chunks=chunks)
 
-    subjects = ds.subject.values
-    pipelines = ds.pipeline.values
-    print(f"Found {len(subjects)} subjects and {len(pipelines)} pipelines")
+        if wanted_subjects is not None:
+            ds = select_subjects(ds, wanted_subjects)
+            print(f"Restricted to {len(wanted_subjects)} subjects from {args.subjects}")
 
-    stats_ds = compute_stats(ds)
+        subjects = ds.subject.values
+        pipelines = ds.pipeline.values
+        print(f"Found {len(subjects)} subjects and {len(pipelines)} pipelines")
 
+        stats_ds = compute_stats(ds)
+        ds.close()
+
+    # The cluster is down here; everything below runs on in-memory arrays.
     output_path = save_stats(stats_ds, args.output_dir, dataset_name)
 
     # --- Sanity checks ---
@@ -142,9 +181,8 @@ def main():
     assert "subject" in stats_ds.dims, "Missing 'subject' dimension"
     assert "pipeline" in stats_ds.dims, "Missing 'pipeline' dimension"
     assert "cell" in stats_ds.dims, "Missing 'cell' dimension"
-    assert "repetition" not in stats_ds.dims, (
-        "'repetition' dim should have been reduced"
-    )
+    for dim in REPETITION_DIMS:
+        assert dim not in stats_ds.dims, f"'{dim}' dim should have been reduced"
 
     assert stats_ds.sizes["subject"] == len(subjects), "Subject count mismatch"
     assert stats_ds.sizes["pipeline"] == len(pipelines), "Pipeline count mismatch"

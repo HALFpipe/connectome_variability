@@ -2,7 +2,69 @@ import numpy as np
 import re
 import xarray as xr
 from itertools import chain
+from pathlib import Path
 from nilearn import datasets
+
+
+# Datasets written at different times spell the same things differently.
+# Listing the accepted aliases keeps a mismatch loud rather than guessing at
+# whatever happens to be in the file.
+FC_VARIABLES = ("functional-connectivity", "functional_connectivity")
+REPETITION_DIMS = ("repetition", "iteration")
+
+
+def _pick_name(candidates, available, what):
+    for name in candidates:
+        if name in available:
+            return name
+    raise KeyError(
+        f"None of {candidates} found among {what}: {sorted(available)}"
+    )
+
+
+def connectivity_array(ds: xr.Dataset):
+    """Return ``(DataArray, repetition_dim)`` for a raw connectivity dataset.
+
+    Accepts either naming convention, so the same code path works for the
+    small four-subject files and the large ones.
+    """
+    variable = _pick_name(FC_VARIABLES, ds.data_vars, "data variables")
+    fc = ds[variable]
+    return fc, _pick_name(REPETITION_DIMS, fc.dims, "dimensions")
+
+
+def read_subject_list(path) -> list[str]:
+    """Subject IDs from a text file, one per line.
+
+    Blank lines and anything after a ``#`` are ignored, so the file can carry
+    its own provenance -- see ``ds000030_subjects.txt``, which keeps the SCZ and
+    HC group headings as comments.
+    """
+    lines = Path(path).read_text().splitlines()
+    subjects = [line.split("#", 1)[0].strip() for line in lines]
+    return [subject for subject in subjects if subject]
+
+
+def select_subjects(ds: xr.Dataset, subjects: list[str]) -> xr.Dataset:
+    """Restrict ``ds`` to ``subjects``, in the order given.
+
+    Matching ignores the ``sub-`` prefix on either side -- ``ds000030.nc``
+    stores ``50005`` where the subject lists write ``sub-50005`` -- and the
+    selection itself uses the labels the dataset carries.
+
+    A subject that is not in the file is a mismatch between the list and the
+    dataset, not something to quietly drop, so it raises.
+    """
+    available = {str(label).removeprefix("sub-"): label for label in ds.subject.values}
+    wanted = [str(subject).removeprefix("sub-") for subject in subjects]
+    missing = [subject for subject in wanted if subject not in available]
+    if missing:
+        raise KeyError(
+            f"{len(missing)} of {len(subjects)} subjects are not in the dataset: "
+            f"{missing}. The dataset has {len(available)}, e.g. "
+            f"{sorted(str(label) for label in available.values())[:3]}"
+        )
+    return ds.sel(subject=[available[subject] for subject in wanted])
 
 
 def load_fm25(filepath="ds_fm25.nc"):

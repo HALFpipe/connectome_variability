@@ -9,6 +9,7 @@ visualize.ipynb
 plots_*/
 
 data/
+results/
 figures/
 plot.ipynb
 .claude
