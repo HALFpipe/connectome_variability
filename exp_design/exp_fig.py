@@ -55,14 +55,14 @@ ROW_BG = "#FFFFFF"
 BORDER_COLOR = "#CCCCCC"
 
 VENN_COLORS = ["#FFB703", "#3A86FF", "#06D6A0", "#E63946", "#8338EC"]
-HIST_COLORS = {"sub-01": "C2", "sub-09": "C0", "sub-9040": "C1", "sub-13192": "C3"}
+HIST_COLORS = {"sub-01": "C2", "sub-09": "C3", "sub-9040": "C1", "sub-13192": "C0"}
 
 DISEASE_COLOR = "#E63946"
 CONTROL_COLOR = "#3A86FF"
 BEESWARM_COLOR = "#E8A838"
 
-CELL_INDEX = 76626
-HIST_PIPELINE = "icaAromaMotionParameters"
+CELL_INDEX = 18705  # LH_Default_pCunPCC_4 -- LH_Default_PFC_12
+HIST_PIPELINE = "icaAroma"
 
 # ─── Portrait figure geometry ────────────────────────────────
 FIG_W, FIG_H = 14, 20 * HEIGHT_SCALE
@@ -561,9 +561,17 @@ def draw_brains(fig, dmn_img, thal_img, specs):
         dim=-0.3,
     )
 
-    for pos, img, cmap in zip(specs, [dmn_img, thal_img], [cmap_red, cmap_purple]):
+    # Outline colour per map: the darkest shade of its own colormap.
+    edge_red, edge_purple = "#4a0000", "#1a0033"
+
+    for pos, img, cmap, edge in zip(
+        specs,
+        [dmn_img, thal_img],
+        [cmap_red, cmap_purple],
+        [edge_red, edge_purple],
+    ):
         ax = fig.add_axes(pos)
-        plotting.plot_stat_map(
+        display = plotting.plot_stat_map(
             img,
             bg_img=mni,
             display_mode="x",
@@ -572,6 +580,13 @@ def draw_brains(fig, dmn_img, thal_img, specs):
             axes=ax,
             figure=fig,
             **stat_kw,
+        )
+        # Border around the suprathreshold areas, so their edges are explicit.
+        suprathreshold = image.new_img_like(
+            img, (np.asanyarray(img.dataobj) >= VMIN).astype(np.float64)
+        )
+        display.add_contours(
+            suprathreshold, levels=[0.5], colors=[edge], linewidths=0.8
         )
 
 
@@ -744,7 +759,7 @@ def main():
     # ── Histograms ───────────────────────────────────────────
     fig.text(
         CX_A, 0.254,
-        "Distribution of FC values of PCC/mPFC\nconnection for icaAromaMotionParameters",
+        f"Distribution of FC values of PCC/mPFC\nconnection for {HIST_PIPELINE}",
         fontsize=TITLE_SIZE, fontweight="bold", ha="center", va="top", linespacing=1.2,
     )
     ax_hist = fig.add_axes([0.085, 0.045, 0.340, 0.170])

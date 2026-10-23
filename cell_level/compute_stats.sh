@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=stats
 #SBATCH --output=stats.%j.txt
-#SBATCH --time=0:40:00 #verified (for the three datasets)
+#SBATCH --time=0:45:00 #verified (for the three datasets)
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=64
