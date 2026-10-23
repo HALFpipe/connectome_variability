@@ -1,41 +1,21 @@
 """
-Plot pipeline variability rankings (IQR or STD) from pre-computed statistics.
+Plot pipeline variability rankings (IQR, robust IQR, STD or robust STD) from
+pre-computed statistics.
 
 Computation is handled by compute_stats_xarray.py, which saves a NetCDF file.
-This script loads those results and produces ridge plots.
-
-Two ridge plots are available, and they are deliberately separate functions:
-
-``plot_ranks``
-    The original.  Kernel density estimate per pipeline, drawn from the
-    dataframes built by ``utils.stats_to_dataframes``, coloured by a
-    green-to-red ramp keyed to the average metric value.
-``plot_ranks_binned``
-    Shared-bin histograms computed straight off the xarray, each row scaled to
-    its own peak, an evenly spaced x-axis capped at 0.5, and the median
-    printed against each row.
-
-Three companion figures unpack those rows, since a ridge plot of 25 pipelines
-is too dense to show its own construction: ``plot_ranks_with_examples`` puts
-the ranking beside the raw repetitions of one edge, ``plot_ranks_explainer``
-walks a few pipelines through the three steps in full - repetitions, the metric
-of those repetitions, then the metric over every edge - and
-``plot_ranks_grand_explainer`` is that same figure with the ranking drawn for
-several datasets at once, one colour and one median column each.
 
 Examples:
     python plot_rankings.py --stats-nc results/ds_fm25_stats.nc --plot-dir plots_ranks
-    python plot_rankings.py --stats-nc results/ds_oasis_stats.nc --metric std --overall-only
-    python plot_rankings.py --stats-nc results/ds_fm25_stats.nc --ridge kde
-    python plot_rankings.py --stats-nc results/ds000030_stats.nc --overall-only \
-        --raw-nc ds000030.nc --cell-regions RH_DefaultA_pCunPCC_1 RH_DefaultA_PFCm_4
-    python plot_rankings.py --stats-nc results/ds_fm25_2_stats.nc --overall-only \
-        --raw-nc data/ds_fm25_2.nc --cell-regions RH_Default_pCunPCC_1 RH_Default_PFCdPFCm_4 \
-        --grand-stats-nc results/ds_fm25_2_stats.nc results/oasis_stats.nc \
-            results/ds000030_stats.nc --order-by oasis
+    python plot_rankings.py --stats-nc results/OASIS_stats.nc --metric std --overall-only
+    python plot_rankings.py --stats-nc results/OASIS_stats.nc --figures steps \
+        --raw-nc oasis.nc --steps-pipeline icaAroma --steps-target 0.1 \
+        --order-by OASIS \
+        --steps-stats-nc results/4subs_stats.nc results/CNP_stats.nc \
+            results/OASIS_stats.nc
 
 See tester.ipynb to exercise every plot locally against data/ds_fm25_2.nc, which
-carries the same 25 pipelines as ds000030 but only four subjects.
+carries the same 25 pipelines as ds000030 but only four subjects, and the last
+section of plot_iqr_ranking.ipynb to preview the steps figure.
 """
 
 import argparse
@@ -48,13 +28,31 @@ import numpy as np
 import pandas as pd
 import seaborn as sns
 from matplotlib.colors import LinearSegmentedColormap, Normalize
+from matplotlib.font_manager import FontProperties, fontManager
+from matplotlib.textpath import TextPath
 
 import xarray as xr
 
-from utils import connectivity_array, slugify, stats_to_dataframes
+from utils import (
+    IQR_PER_SIGMA,
+    MAD_PER_SIGMA,
+    METRICS,
+    connectivity_array,
+    slugify,
+    stats_to_dataframes,
+)
 
+# What a metric is called in a filename.  Kept short, since it is the metric
+# part of every figure's name: ``ds000030_rIQR.png``.
+METRIC_SHORT_NAMES = {
+    "iqr": "IQR", "robust_iqr": "rIQR", "std": "STD", "robust_std": "rSTD",
+}
 
-METRICS = ("iqr", "std")
+# What a metric is called on the axes of the steps figure, where there is room
+# to spell it out.
+METRIC_AXIS_NAMES = {
+    "iqr": "IQR", "robust_iqr": "Robust IQR", "std": "STD", "robust_std": "Robust STD",
+}
 
 
 def _validate_metric(metric: str) -> str:
@@ -65,12 +63,7 @@ def _validate_metric(metric: str) -> str:
 
 
 def _metric_short_name(metric: str) -> str:
-    return "IQR" if metric == "iqr" else "STD"
-
-
-# ---------------------------------------------------------------------------
-# Plotting
-# ---------------------------------------------------------------------------
+    return METRIC_SHORT_NAMES[metric]
 
 def _subject_qualifier(subject):
     """The subject a figure is about, or nothing at all when it pools them."""
@@ -81,11 +74,10 @@ def figure_path(output_dir, dataset_name, metric_short, kind="", qualifier=""):
     """Where a figure is saved: ``{dataset}_{METRIC}{kind}[_{qualifier}].png``.
 
     Short and predictable, so a plot directory sorts by dataset and then by
-    metric: ``ds000030_IQR.png`` is the ranking, ``ds000030_IQRexample.png``
-    and ``ds000030_IQRexplainer.png`` the figures that unpack it.  *kind*
-    names the figure and is empty for the ranking itself; *qualifier* carries
-    whatever else distinguishes one run from another, such as the subject, and
-    is left off when nothing does.
+    metric: ``ds000030_IQRkde.png`` is the ranking and ``all_IQRsteps.png``
+    the figure that unpacks it.  *kind* names the figure and is empty for the
+    ranking itself; *qualifier* carries whatever else distinguishes one run
+    from another, such as the subject, and is left off when nothing does.
     """
     name = f"{dataset_name}_{metric_short}{kind}"
     if qualifier:
@@ -120,18 +112,17 @@ def plot_ranks(
     avg_column = f"avg_{metric}"
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
-    display_name = dataset_name.replace("_", " ").title()
 
     if subject is not None:
         avgs_df = all_avgs_df[all_avgs_df["subject"] == subject]
         data_df = all_data_df[all_data_df["subject"] == subject]
-        plot_title = (f"{display_name} - {metric_short} Distributions "
+        plot_title = (f"{dataset_name} - {metric_short} Distributions "
                       f"(Subject: {subject})")
     else:
         avgs_df = all_avgs_df.groupby("pipeline", as_index=False)[avg_column].mean()
         data_df = all_data_df
         n_subjects = all_avgs_df["subject"].nunique()
-        plot_title = (f"{display_name} - {metric_short} Distributions "
+        plot_title = (f"{dataset_name} - {metric_short} Distributions "
                       f"(Average across {n_subjects} subjects)")
 
     if data_df.empty:
@@ -190,7 +181,7 @@ def plot_ranks(
 
 
 # ---------------------------------------------------------------------------
-# Binned ridge plot: histograms over shared bins, straight from the xarray
+# Histograms over shared bins, straight from the xarray
 # ---------------------------------------------------------------------------
 
 # The x-axis is evenly spaced and stops at 0.5 rather than at the largest
@@ -202,33 +193,11 @@ def plot_ranks(
 DEFAULT_XLIM = 0.5
 DEFAULT_BINS = 160
 
-# One colour for every row.  Magnitude is already carried by the row order and
-# the printed statistics, so spending the colour channel on it too (the old
-# green-to-red ramp) was both redundant and hostile to red-green colour
-# blindness.  A muted navy, laid down as a pale tint under a full-strength
-# outline, so each row reads as a shape rather than a slab of colour.
-RIDGE_COLOR = "#3D5A80"
 RIDGE_FILL_ALPHA = 0.30
-
-# Qualitative palette for the subject histograms: Okabe-Ito, which stays
-# distinguishable under every common form of colour blindness.
-SUBJECT_PALETTE = ("#E69F00", "#009E73", "#CC79A7", "#0072B2", "#D55E00", "#56B4E9")
-
-# A legend naming every subject only helps while the subjects can still be told
-# apart: past a handful the palette repeats itself and the legend grows taller
-# than the figure it labels (ds000030 has 130 subjects).  Beyond this many the
-# histograms are drawn unlabelled, as one spread rather than as named subjects.
-MAX_LEGEND_SUBJECTS = 5
 
 # Panel letters, in the style of a journal figure: the letter carries the
 # reference and the caption carries the prose, so the figure needs no titles.
 PANEL_LABEL = dict(fontsize=20, fontweight="bold", color="#222222")
-
-# What may be printed against each row.  The median alone by default: it is
-# what the rows are ordered by, and a second number next to it reads as a
-# competing ranking rather than as a caveat.  'beyond' is the fraction of
-# edges past the cap, for when the truncation needs stating on the figure.
-STAT_COLUMNS = ("median", "p99", "beyond")
 
 # Right-hand annotation columns, in axes fraction (1.0 is the ridge's right edge).
 # Only the columns that carry something are laid out, so an all-zero tail column
@@ -240,7 +209,7 @@ STAT_LABEL_GAP = 0.02
 
 
 class Profiles(NamedTuple):
-    """Everything the binned ridge plot needs, precomputed from the statistics.
+    """Everything a ridge needs, precomputed from the statistics.
 
     summary : DataFrame indexed by pipeline, ordered least-variable first, with
         columns ``[median, mean, p99, max, frac_beyond_cap, n]``.
@@ -366,173 +335,17 @@ def _apply_metric_axis(axes, cap, ticks=None):
         ax.set_xticks(ticks)
 
 
-def _pooled_metric_label(metric_short):
+def _pooled_metric_label(metric_name):
     """X-axis under the ridges: one value per connection per participant.
 
     Written out in full rather than as "per-edge", which readers outside the
     project reliably mistake for one number per pipeline.
     """
-    return f"{metric_short}s of all connections for all participants"
-
-
-def _draw_ridges(axes, profiles: Profiles, metric_short,
-                 label_size=16, stat_columns=("median",),
-                 label_side="left"):
-    """Draw one filled histogram per pipeline, top row = least variable.
-
-    *axes* must be as long as ``profiles.summary``, ordered top to bottom.
-    Each row is scaled to its own peak, which is what makes a ridge plot of
-    this metric readable: the stable pipelines put nearly all their mass in
-    the first few bins, so a y-limit shared with them flattens every unstable
-    row into a smear.  A row therefore shows its shape -- a spike is narrow,
-    a mound is wide -- and the magnitude is carried by the row order and the
-    median printed beside it.  Peak heights are not comparable between rows.
-
-    *stat_columns* selects which per-row numbers are printed to the right of
-    the ridges; the options are in ``STAT_COLUMNS``, and ``()`` prints none.
-    *label_side* moves the pipeline names to the right of the ridges, which is
-    where they belong when the ridges are the rightmost column of a figure;
-    the numbers then sit between the two, so a row reads ridge, statistics,
-    name.
-    """
-    unknown = [c for c in stat_columns if c not in STAT_COLUMNS]
-    if unknown:
-        raise ValueError(
-            f"Unknown statistic column(s): {unknown}. Options: {list(STAT_COLUMNS)}."
-        )
-    if label_side not in ("left", "right"):
-        raise ValueError(
-            f"Unsupported label_side '{label_side}'. Must be 'left' or 'right'."
-        )
-
-    edges = profiles.bin_edges
-    cap = edges[-1]
-
-    column_x = {
-        name: STAT_COLUMN_START + i * STAT_COLUMN_STEP
-        for i, name in enumerate(stat_columns)
-    }
-
-    if label_side == "left":
-        label_x, label_ha = -0.02, "right"
-    else:
-        # Outside whatever numbers were printed, so the names clear them
-        # however many columns there are.
-        label_x = max(column_x.values(), default=1.0) + STAT_LABEL_GAP
-        label_ha = "left"
-
-    for ax, (pipeline, stats), row in zip(
-        axes, profiles.summary.iterrows(), profiles.proportions
-    ):
-        ax.stairs(row, edges, fill=True, color=RIDGE_COLOR,
-                  alpha=RIDGE_FILL_ALPHA, linewidth=0)
-        ax.stairs(row, edges, fill=False, color=RIDGE_COLOR, linewidth=1.1)
-
-        ax.text(
-            label_x, 0.5, pipeline, transform=ax.transAxes,
-            fontsize=label_size, ha=label_ha, va="center",
-        )
-        # The colour bar used to carry a single number; printing the median and
-        # the tail instead is more precise and admits what the cap hides.  Fixed
-        # column positions keep the numbers aligned however long each one is.
-        beyond = stats["frac_beyond_cap"]
-        cells = {
-            "median": f"{stats['median']:.3f}",
-            "p99": f"{stats['p99']:.3f}",
-            "beyond": f"{beyond:.2%}" if beyond > 0 else "",
-        }
-        for name, text in cells.items():
-            if name in column_x:
-                ax.text(
-                    column_x[name], 0.5, text, transform=ax.transAxes,
-                    fontsize=label_size - 4, ha="right", va="center",
-                    color="0.35", family="monospace",
-                )
-        ax.set_title("")
-        ax.set_ylabel("")
-        ax.set_ylim(0, row.max() * 1.08)
-        ax.tick_params(left=False, labelleft=False)
-        sns.despine(ax=ax, left=True, bottom=True)
-
-    _apply_metric_axis(axes, cap)
-
-    for ax in axes[:-1]:
-        ax.set_xlabel("")
-        ax.tick_params(labelbottom=False)
-    axes[-1].set_xlabel(_pooled_metric_label(metric_short))
-
-    # Column headers for the numbers printed against each row.
-    for name, header in (("median", "median"), ("p99", "p99"),
-                         ("beyond", f"%>{cap:.2g}")):
-        if name in column_x:
-            axes[0].text(
-                column_x[name], 1.7, header, transform=axes[0].transAxes,
-                fontsize=label_size - 4, ha="right", va="center", color="0.35",
-                family="monospace",
-            )
-
-
-def plot_ranks_binned(
-    stats_ds,
-    metric="iqr",
-    subject=None,
-    dataset_name="dataset",
-    output_dir="plots",
-    xlim=DEFAULT_XLIM,
-):
-    """Ridge plot of shared-bin histograms, computed from *stats_ds* directly.
-
-    Same figure as ``plot_ranks`` answers to, drawn differently: exact
-    histograms instead of a KDE, each row scaled to its own peak, an evenly
-    spaced x-axis capped at *xlim*, and the median printed per row in place of
-    the colour bar.
-
-    When *subject* is None every subject's edges are pooled.
-    """
-    metric = _validate_metric(metric)
-    metric_short = _metric_short_name(metric)
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-    display_name = dataset_name.replace("_", " ").title()
-
-    profiles = pipeline_profiles(
-        stats_ds, metric=metric, subject=subject, cap=xlim,
-    )
-
-    if subject is not None:
-        plot_title = (f"{display_name} - {metric_short} Distributions "
-                      f"(Subject: {subject})")
-    else:
-        n_subjects = stats_ds.sizes["subject"]
-        plot_title = (f"{display_name} - {metric_short} Distributions "
-                      f"(pooled across {n_subjects} subjects)")
-
-    _configure_plot_style()
-
-    n_pipelines = len(profiles.summary)
-    fig, axes = plt.subplots(
-        nrows=n_pipelines, ncols=1,
-        figsize=(13, n_pipelines * 0.6 + 2.2),
-        sharex=True, sharey=False,
-    )
-    axes = np.atleast_1d(axes)
-
-    _draw_ridges(axes, profiles, metric_short)
-
-    fig.subplots_adjust(hspace=0.05, left=0.30, right=0.87, top=0.90, bottom=0.10)
-    fig.suptitle(plot_title, fontsize=20, fontweight="bold", y=0.975)
-
-    output_path = figure_path(output_dir, dataset_name, metric_short,
-                              qualifier=_subject_qualifier(subject))
-    fig.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
-    print(f"Saved binned {metric_short} distribution plot: {output_path}")
-
-    return fig
+    return f"{metric_name}s of all connections for all participants"
 
 
 # ---------------------------------------------------------------------------
-# Per-edge histograms: the raw repetitions behind a single IQR value
+# One connection of the raw repetitions, found by its regions or its label
 # ---------------------------------------------------------------------------
 
 def find_edge(raw_ds, region_a, region_b):
@@ -591,512 +404,32 @@ def select_edge(raw_ds, cell):
     return fc.sel(cell=cell), repetition_dim, cell
 
 
-def _pretty_edge_label(label: str) -> str:
-    """Trim the atlas boilerplate off an edge label for use in titles."""
-    return " ↔ ".join(
-        part.strip().removeprefix("7Networks_") for part in label.split(",")
-    )
-
-
-def _subject_legend(ax, subjects, **kwargs):
-    """Name the subjects drawn on *ax*, unless there are too many to name.
-
-    Every figure here takes whatever subjects the dataset holds, from four to
-    several hundred, so the decision cannot be left to the caller: past
-    ``MAX_LEGEND_SUBJECTS`` the legend is dropped rather than allowed to run
-    off the page.
-    """
-    if len(subjects) <= MAX_LEGEND_SUBJECTS:
-        ax.legend(**kwargs)
-
-
-def plot_edge_histograms(
-    raw_ds,
-    cell,
-    pipeline,
-    subjects=None,
-    ax=None,
-    bins=25,
-    subject_colors=None,
-    show_legend=True,
-    title=None,
-):
-    """Overlay the per-repetition connectivity histograms of several subjects.
-
-    For a single edge and a single pipeline, every subject contributes one
-    histogram of the Pearson *r* values obtained by re-running that pipeline.
-    The width of each histogram is exactly what the ridge plot summarises as
-    one IQR value.
-
-    Parameters
-    ----------
-    raw_ds : xr.Dataset
-        Raw connectivity dataset, i.e. before the repetition dimension has
-        been reduced away by ``compute_stats_xarray.py``.
-    cell : int or str
-        Edge to plot, either as an integer position or an atlas label.
-    pipeline : str
-        Pipeline to plot.
-    subjects : sequence of str or None
-        Subjects to overlay.  Defaults to every subject in *raw_ds*, which is
-        only readable for small datasets; pass a handful for large ones.
-    show_legend : bool
-        Name the subjects, provided there are at most ``MAX_LEGEND_SUBJECTS``
-        of them.  More than that and no legend is drawn either way.
-    ax : matplotlib.axes.Axes or None
-        Axes to draw into.  A new figure is created when None.
-    subject_colors : dict[str, str] or None
-        Mapping from subject to colour.  Unlisted subjects fall back to
-        ``SUBJECT_PALETTE``, in the order they are drawn.
-
-    Returns
-    -------
-    matplotlib.axes.Axes
-    """
-    edge, repetition_dim, edge_label = select_edge(raw_ds, cell)
-
-    if pipeline not in raw_ds.pipeline.values:
-        raise KeyError(
-            f"Pipeline '{pipeline}' not in dataset. "
-            f"Available: {sorted(map(str, raw_ds.pipeline.values))}"
-        )
-    edge = edge.sel(pipeline=pipeline)
-
-    if subjects is None:
-        subjects = [str(s) for s in raw_ds.subject.values]
-    if subject_colors is None:
-        subject_colors = {}
-
-    if ax is None:
-        _, ax = plt.subplots(figsize=(8, 5))
-
-    for i, subject in enumerate(subjects):
-        values = edge.sel(subject=subject).values
-        values = values[~np.isnan(values)]
-        if values.size == 0:
-            continue
-        # Outlined and translucent rather than solid: where two subjects
-        # overlap the reader can still see both.
-        color = subject_colors.get(
-            subject, SUBJECT_PALETTE[i % len(SUBJECT_PALETTE)]
-        )
-        ax.hist(
-            values, bins=bins, label=subject, color=color,
-            histtype="stepfilled", alpha=0.45, edgecolor=color, linewidth=1.0,
-        )
-
-    ax.set_xlabel("Pearson r")
-    ax.set_ylabel(f"Count ({repetition_dim}s)")
-    ax.set_title(title if title is not None else _pretty_edge_label(edge_label))
-    if show_legend:
-        _subject_legend(ax, subjects)
-    sns.despine(ax=ax)
-
-    return ax
-
-
 # ---------------------------------------------------------------------------
-# Composite: binned ridge ranking plus per-edge example histograms
+# The ranking of several datasets at once: one row per pipeline, one curve each
 # ---------------------------------------------------------------------------
 
-def _example_pipelines(summary, n_examples):
-    """Pick evenly spaced pipelines across the ranking, best and worst included."""
-    if n_examples >= len(summary):
-        return list(summary.index)
-    positions = np.linspace(0, len(summary) - 1, n_examples).round().astype(int)
-    return [summary.index[p] for p in np.unique(positions)]
-
-
-def plot_ranks_with_examples(
-    stats_ds,
-    raw_ds,
-    cell,
-    metric="iqr",
-    dataset_name="dataset",
-    output_dir="plots",
-    xlim=DEFAULT_XLIM,
-    subjects=None,
-    example_pipelines=None,
-    n_examples=3,
-    subject_colors=None,
-):
-    """Ridge ranking on the left, example per-edge histograms on the right.
-
-    The ridges summarise every edge of every subject; the histograms show the
-    raw repetitions of one edge for a few pipelines drawn from that ranking,
-    so the reader can see what a wide ridge actually means.  Panels are
-    lettered A (the ranking), then B, C, ... for the examples, and each
-    example panel is headed by the pipeline it draws, which is also its row
-    label in A.  The figure carries no title, so the caption has to say which
-    dataset it is.
-
-    Parameters
-    ----------
-    stats_ds : xr.Dataset
-        Pre-computed statistics, as saved by ``compute_stats_xarray.py``.
-    raw_ds : xr.Dataset
-        Raw connectivity dataset, used for the histogram column only.
-    cell : int or str
-        Edge shown in the histogram column.
-    example_pipelines : sequence of str or None
-        Pipelines to illustrate.  Defaults to *n_examples* pipelines spread
-        evenly across the ranking.
-    subjects : sequence of str or None
-        Subjects overlaid in each histogram.  Defaults to all subjects in
-        *raw_ds*.
-
-    Returns
-    -------
-    matplotlib.Figure
-    """
-    metric = _validate_metric(metric)
-    metric_short = _metric_short_name(metric)
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    profiles = pipeline_profiles(stats_ds, metric=metric, cap=xlim)
-    summary = profiles.summary
-
-    if example_pipelines is None:
-        example_pipelines = _example_pipelines(summary, n_examples)
-    missing = [p for p in example_pipelines if p not in summary.index]
-    if missing:
-        raise KeyError(f"Example pipelines not in the ranking: {missing}")
-
-    if subjects is None:
-        subjects = [str(s) for s in raw_ds.subject.values]
-
-    _, _, edge_label = select_edge(raw_ds, cell)
-    # Printed so an index that silently means a different ROI pair under a
-    # different atlas size is caught by reading the log.
-    print(f"  example edge {cell!r} -> {edge_label}")
-
-    _configure_plot_style()
-
-    n_pipelines = len(summary)
-    n_hist = len(example_pipelines)
-    fig = plt.figure(figsize=(21, n_pipelines * 0.62 + 2.2))
-    # Just enough gap for the median column on one side and the histogram
-    # axis labels on the other: the examples sit beside the ridges, not in a
-    # separate half of the page.
-    outer = fig.add_gridspec(1, 2, width_ratios=[2.0, 1.0], wspace=0.22)
-
-    ridge_gs = outer[0].subgridspec(n_pipelines, 1, hspace=0.05)
-    ridge_axes = [fig.add_subplot(ridge_gs[0])]
-    ridge_axes += [
-        fig.add_subplot(ridge_gs[i], sharex=ridge_axes[0])
-        for i in range(1, n_pipelines)
-    ]
-
-    # Examples are lettered top to bottom in ranking order, so the panels run
-    # down the page in the same order as the rows they come from.  The ridge
-    # column is panel A, so the examples start at B.
-    ordered_examples = [p for p in summary.index if p in set(example_pipelines)]
-    panel_letters = {p: chr(ord("B") + i) for i, p in enumerate(ordered_examples)}
-    _draw_ridges(ridge_axes, profiles, metric_short, stat_columns=("median",))
-
-    # A shared x-axis is what makes the histograms comparable: the same edge in
-    # the same subjects, spreading out as the pipeline gets less stable.
-    hist_gs = outer[1].subgridspec(n_hist, 1, hspace=0.55)
-    hist_axes = [fig.add_subplot(hist_gs[0])]
-    hist_axes += [
-        fig.add_subplot(hist_gs[i], sharex=hist_axes[0]) for i in range(1, n_hist)
-    ]
-
-    for ax, pipeline in zip(hist_axes, ordered_examples):
-        plot_edge_histograms(
-            raw_ds, cell, pipeline,
-            subjects=subjects, ax=ax, subject_colors=subject_colors,
-            show_legend=False, title="",
-        )
-        ax.text(-0.05, 1.04, panel_letters[pipeline], transform=ax.transAxes,
-                ha="left", va="baseline", **PANEL_LABEL)
-        ax.text(0.02, 1.04, pipeline, transform=ax.transAxes,
-                ha="left", va="baseline", fontsize=15, color="0.25")
-        ax.set_ylabel("Count", fontsize=14, color="0.25")
-        ax.tick_params(labelsize=13, colors="0.25")
-        for spine in ax.spines.values():
-            spine.set_color("0.7")
-        if ax is not hist_axes[-1]:
-            ax.set_xlabel("")
-
-    # The edge belongs on the axis it labels, now that the column header that
-    # used to name it is gone.
-    hist_axes[-1].set_xlabel("Pearson r", fontsize=14, color="0.25")
-    hist_axes[-1].annotate(
-        _pretty_edge_label(edge_label), xy=(0.5, 0.0), xycoords="axes fraction",
-        xytext=(0, -52), textcoords="offset points",
-        ha="center", va="top", fontsize=11, color="0.45",
-    )
-    _subject_legend(hist_axes[0], subjects, fontsize=12, frameon=False,
-                    loc="upper left")
-
-    fig.subplots_adjust(left=0.19, right=0.955, top=0.93, bottom=0.07)
-
-    # Panel A is the whole ridge column: its letter sits at the top of that
-    # gridspec column, out at the left margin so the pipeline names, however
-    # long they get, run underneath it rather than into it.
-    ridge_box = outer[0].get_position(fig)
-    fig.text(0.04, ridge_box.y1 + 0.012, "A", ha="left", va="bottom",
-             **PANEL_LABEL)
-
-    output_path = figure_path(output_dir, dataset_name, metric_short, "example")
-    fig.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
-    print(f"Saved {metric_short} distribution plot with examples: {output_path}")
-
-    return fig
-
-
-# ---------------------------------------------------------------------------
-# Explainer: the three steps that turn raw repetitions into one ridge
-# ---------------------------------------------------------------------------
-
-def _edge_metric_values(stats_ds, metric, edge_label, pipeline, subjects):
-    """The per-subject metric value summarising one edge of one pipeline.
-
-    These are exactly the numbers the ranking plot pools, one per subject per
-    edge.  They are read from *stats_ds* rather than recomputed from the raw
-    repetitions, so the explainer cannot drift from the figure it explains.
-    """
-    labels = {str(c) for c in stats_ds.cell.values}
-    if edge_label not in labels:
-        raise KeyError(
-            f"Edge {edge_label!r} is not in the statistics dataset. The raw and "
-            "statistics files must come from the same atlas."
-        )
-    values = stats_ds[metric].sel(cell=edge_label, pipeline=pipeline)
-    return {s: float(values.sel(subject=s)) for s in subjects}
-
-
-def plot_ranks_explainer(
-    stats_ds,
-    raw_ds,
-    cell,
-    metric="iqr",
-    dataset_name="dataset",
-    output_dir="plots",
-    xlim=DEFAULT_XLIM,
-    subjects=None,
-    example_pipelines=None,
-    n_examples=3,
-    subject_colors=None,
-    bins=25,
-    sample_xlim=0.30,
-):
-    """Unpack one row of the ranking plot into the three steps that build it.
-
-    One row per pipeline, three columns:
-
-    A   one edge, its raw repetitions, one histogram per subject;
-    B   the metric value of each of those histograms, as a KDE over that
-        handful of numbers with a tick marking each subject's.  Its axis is
-        labelled for one connection, because that is all it holds.
-
-    C is the ranking plot itself, every pipeline of it, spanning all the rows
-    of A and B, each row of A and B headed by the pipeline to find there, and
-    each of its own rows carrying its median as in ``plot_ranks_with_examples``.
-    That is the point of the figure: ``plot_ranks*`` is far too dense to show its own
-    construction, so this shows it once, for a few pipelines, beside the dense
-    figure it explains.
-
-    B is drawn on its own axis, zoomed to *sample_xlim*, because a handful of
-    values spread over the whole range of C would be unreadable.  C keeps the
-    ranking plot's own axis, so the two are not the same: read B for the
-    values, C for the ranking.
-
-    Parameters
-    ----------
-    stats_ds : xr.Dataset
-        Pre-computed statistics, as saved by ``compute_stats_xarray.py``.
-    raw_ds : xr.Dataset
-        Raw connectivity dataset, used for column A.
-    cell : int or str
-        Edge shown in columns A and B.
-    example_pipelines : sequence of str or None
-        Pipelines to unpack, one per row.  Defaults to *n_examples* pipelines
-        spread evenly across the ranking.
-    subjects : sequence of str or None
-        Subjects overlaid in column A and ticked in column B.  Defaults to
-        every subject in *raw_ds*.
-    sample_xlim : float
-        Upper limit of column B's zoomed axis.  Widened, in steps of 0.1, if
-        a value would otherwise fall outside it.
-
-    Returns
-    -------
-    matplotlib.Figure
-    """
-    metric = _validate_metric(metric)
-    metric_short = _metric_short_name(metric)
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    profiles = pipeline_profiles(stats_ds, metric=metric, cap=xlim)
-    summary = profiles.summary
-
-    if example_pipelines is None:
-        example_pipelines = _example_pipelines(summary, n_examples)
-    missing = [p for p in example_pipelines if p not in summary.index]
-    if missing:
-        raise KeyError(f"Example pipelines not in the ranking: {missing}")
-    # Rows run in ranking order, least variable first, as in the ranking plot.
-    rows = [p for p in summary.index if p in set(example_pipelines)]
-
-    if subjects is None:
-        subjects = [str(s) for s in raw_ds.subject.values]
-    if subject_colors is None:
-        subject_colors = {
-            s: SUBJECT_PALETTE[i % len(SUBJECT_PALETTE)]
-            for i, s in enumerate(subjects)
-        }
-
-    _, _, edge_label = select_edge(raw_ds, cell)
-    print(f"  example edge {cell!r} -> {edge_label}")
-
-    _configure_plot_style()
-
-    cap = profiles.bin_edges[-1]
-    ridge_label_size = 11
-
-    # Height is whichever needs more room: the example rows, or the ranking
-    # they are drawn from, since column C has to fit every pipeline.
-    n_rows, n_pipelines = len(rows), len(summary)
-    fig_width = 19.0
-    plot_height = max(n_rows * 3.0, n_pipelines * 0.42)
-    fig = plt.figure(figsize=(fig_width, plot_height + 2.05))
-    gs = fig.add_gridspec(
-        n_rows, 3, width_ratios=[1.0, 0.85, 1.9], wspace=0.18, hspace=0.30,
-    )
-
-    axes = np.empty((n_rows, 2), dtype=object)
-    for r in range(n_rows):
-        axes[r, 0] = fig.add_subplot(gs[r, 0], sharex=axes[0, 0] if r else None)
-        axes[r, 1] = fig.add_subplot(gs[r, 1], sharex=axes[0, 1] if r else None)
-
-    # Column C spans every row: it is the ranking plot, whole.
-    ridge_gs = gs[:, 2].subgridspec(n_pipelines, 1, hspace=0.05)
-    ridge_axes = [fig.add_subplot(ridge_gs[0])]
-    ridge_axes += [
-        fig.add_subplot(ridge_gs[i], sharex=ridge_axes[0])
-        for i in range(1, n_pipelines)
-    ]
-
-    sample_max = 0.0
-    for r, pipeline in enumerate(rows):
-        hist_ax, sample_ax = axes[r]
-
-        plot_edge_histograms(
-            raw_ds, cell, pipeline, subjects=subjects, ax=hist_ax, bins=bins,
-            subject_colors=subject_colors, show_legend=False, title="",
-        )
-        hist_ax.set_ylabel("Count", fontsize=13, color="0.25")
-        hist_ax.annotate(
-            pipeline, xy=(0, 1), xycoords="axes fraction",
-            xytext=(0, 6), textcoords="offset points",
-            ha="left", va="baseline", fontsize=16, color="#222222",
-        )
-
-        values = _edge_metric_values(
-            stats_ds, metric, edge_label, pipeline, subjects
-        )
-        sample = np.fromiter(values.values(), dtype=float)
-        sample_max = max(sample_max, sample.max())
-        # A KDE needs something to smooth: one value, or several identical
-        # ones, has no bandwidth.  The ticks below carry the data either way.
-        if sample.size > 1 and np.ptp(sample) > 0:
-            sns.kdeplot(
-                x=sample, ax=sample_ax, fill=True, linewidth=1.1,
-                bw_adjust=0.8, clip=(0, None),
-                color=RIDGE_COLOR, alpha=RIDGE_FILL_ALPHA,
-            )
-        else:
-            sample_ax.set_ylim(0, 1)
-        for subject, value in values.items():
-            sample_ax.vlines(
-                value, 0, 0.2, transform=sample_ax.get_xaxis_transform(),
-                color=subject_colors[subject], linewidth=2.5,
-            )
-
-        sample_ax.set_ylabel("")
-        sample_ax.tick_params(left=False, labelleft=False)
-        sns.despine(ax=sample_ax, left=True)
-        for ax in axes[r]:
-            ax.tick_params(labelsize=12, colors="0.25")
-            for spine in ax.spines.values():
-                spine.set_color("0.7")
-
-    # B holds a handful of values, so it is zoomed until they are legible,
-    # rounded up to a round number rather than clipped if any lands outside.
-    sample_cap = min(cap, max(sample_xlim, np.ceil(sample_max / 0.1) * 0.1))
-    _apply_metric_axis(
-        list(axes[:, 1]), sample_cap, ticks=np.arange(0, sample_cap + 0.05, 0.1),
-    )
-
-    # C is the ranking plot, so it keeps the ranking plot's own axis.
-    _draw_ridges(
-        ridge_axes, profiles, metric_short,
-        label_size=ridge_label_size, stat_columns=("median",),
-        label_side="right",
-    )
-    ridge_axes[-1].set_xlabel(_pooled_metric_label(metric_short), fontsize=14,
-                              color="0.25")
-    ridge_axes[-1].tick_params(labelsize=12, colors="0.25")
-
-    for ax in axes[:-1].ravel():
-        ax.set_xlabel("")
-        ax.tick_params(labelbottom=False)
-    axes[-1, 0].set_xlabel("Pearson r", fontsize=14, color="0.25")
-    axes[-1, 1].set_xlabel(f"{metric_short}s for each connection", fontsize=14,
-                           color="0.25")
-
-    _subject_legend(axes[0, 0], subjects, fontsize=11, frameon=False,
-                    loc="upper left")
-
-    # Offset in points rather than figure fractions, so the letters clear the
-    # row headings whatever *n_examples* does to the figure height.
-    for ax, letter in ((axes[0, 0], "A"), (axes[0, 1], "B"),
-                       (ridge_axes[0], "C")):
-        ax.annotate(letter, xy=(0, 1), xycoords="axes fraction",
-                    xytext=(0, 28), textcoords="offset points",
-                    ha="left", va="baseline", **PANEL_LABEL)
-
-    # Room on the right for the median column and, outside it, the longest
-    # pipeline name at roughly 0.6 em per character, since that is where
-    # column C's row labels sit.
-    longest = max(len(p) for p in summary.index)
-    label_width = 0.6 * longest * ridge_label_size / 72
-    stat_width = 0.55
-    fig_height = fig.get_figheight()
-    fig.subplots_adjust(
-        left=0.85 / fig_width,
-        right=1 - (label_width + stat_width + 0.25) / fig_width,
-        top=1 - 0.72 / fig_height, bottom=0.7 / fig_height,
-    )
-
-    output_path = figure_path(output_dir, dataset_name, metric_short, "explainer")
-    fig.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
-    plt.close(fig)
-    print(f"Saved {metric_short} explainer plot: {output_path}")
-
-    return fig
-
-
-# ---------------------------------------------------------------------------
-# Grand explainer: the three steps, with the ranking drawn for several datasets
-# ---------------------------------------------------------------------------
-
-# One colour per dataset in the ranking column, from the same colour-blind safe
-# family as the subjects and far enough apart to stay separable where three
-# ridges overlap.
-DATASET_PALETTE = ("#3D5A80", "#D55E00", "#009E73")
+# One colour per dataset in the ranking column: the colours of the dataset cards
+# in exp_design/exp_fig.py (4subs, CNP, OASIS-3), so a dataset looks the same in
+# both figures.  Handed out in the order the datasets are given, which in
+# plot_rankings.sh is 4subs, CNP, OASIS: blue, purple and red.
+DATASET_PALETTE = ("#3A86FF", "#8338EC", "#E63946")
 
 # Three fills stacked on one row go muddy at the alpha a single ridge uses.
 DATASET_FILL_ALPHA = 0.22
 
 
+def _dataset_label_x(n_datasets):
+    """Where the pipeline names start, in fractions of the ridge width.
+
+    Right of one mean column per dataset.  A figure that has to fit its names
+    inside a fixed page width solves for the ridge width from this.
+    """
+    return STAT_COLUMN_START + (n_datasets - 1) * STAT_COLUMN_STEP + STAT_LABEL_GAP
+
+
 def _draw_dataset_ridges(axes, profiles_by_dataset, order, dataset_colors,
-                         label_size=11):
+                         label_size=11, stat_size=None, line_width=1.1,
+                         header_rotation=30, header_y=1.6):
     """One row per pipeline, one filled histogram per dataset drawn inside it.
 
     *order* lists the pipelines top row first, as ranked by whichever dataset
@@ -1107,7 +440,17 @@ def _draw_dataset_ridges(axes, profiles_by_dataset, order, dataset_colors,
 
     A dataset that does not have one of the pipelines contributes no curve to
     that row and a dash in its mean column.
+
+    *label_size* is the size of the pipeline names; *stat_size*, of the means
+    and the dataset headers, defaults to three points smaller.  Steepen
+    *header_rotation* when the columns are too close for the headers to lie
+    flatter without running into each other.  A header hangs down and to the
+    left of its column's top, *header_y* in heights of the first row, so a
+    steeper one needs that raised to clear the numbers beneath it.
     """
+    if stat_size is None:
+        stat_size = label_size - 3
+
     caps = {label: p.bin_edges[-1] for label, p in profiles_by_dataset.items()}
     if len(set(caps.values())) != 1:
         raise ValueError(
@@ -1119,7 +462,7 @@ def _draw_dataset_ridges(axes, profiles_by_dataset, order, dataset_colors,
         label: STAT_COLUMN_START + i * STAT_COLUMN_STEP
         for i, label in enumerate(profiles_by_dataset)
     }
-    label_x = max(column_x.values()) + STAT_LABEL_GAP
+    label_x = _dataset_label_x(len(profiles_by_dataset))
 
     for ax, pipeline in zip(axes, order):
         for label, profiles in profiles_by_dataset.items():
@@ -1134,14 +477,15 @@ def _draw_dataset_ridges(axes, profiles_by_dataset, order, dataset_colors,
                     ax.stairs(heights, profiles.bin_edges, fill=True,
                               color=color, alpha=DATASET_FILL_ALPHA, linewidth=0)
                     ax.stairs(heights, profiles.bin_edges, fill=False,
-                              color=color, linewidth=1.1)
+                              color=color, linewidth=line_width)
                 text = f"{profiles.summary.loc[pipeline, 'mean']:.3f}"
             else:
                 text = "-"
+            # In the figure's own face: its digits share one width, so the
+            # right-aligned means line up without a monospaced one.
             ax.text(
                 column_x[label], 0.5, text, transform=ax.transAxes,
-                fontsize=label_size - 3, ha="right", va="center",
-                color=color, family="monospace",
+                fontsize=stat_size, ha="right", va="center", color=color,
             )
 
         ax.text(
@@ -1161,99 +505,36 @@ def _draw_dataset_ridges(axes, profiles_by_dataset, order, dataset_colors,
         ax.tick_params(labelbottom=False)
 
     # The headers name the datasets in their own colour, so they label the
-    # curves as well as the medians beneath them and the figure needs no
+    # curves as well as the means beneath them and the figure needs no
     # legend.  A dataset name is several times wider than the column of
     # numbers it heads, so the headers are set on the diagonal, each ending
     # above its own column.
     for label, x in column_x.items():
         axes[0].text(
-            x, 1.6, label, transform=axes[0].transAxes,
-            fontsize=label_size - 3, ha="right", va="bottom",
-            rotation=30, rotation_mode="anchor",
-            color=dataset_colors[label], family="monospace",
+            x, header_y, label, transform=axes[0].transAxes,
+            fontsize=stat_size, ha="right", va="bottom",
+            rotation=header_rotation, rotation_mode="anchor",
+            color=dataset_colors[label],
         )
 
 
-def plot_ranks_grand_explainer(
-    stats_by_dataset,
-    raw_ds,
-    cell,
-    example_dataset,
-    order_by,
-    metric="iqr",
-    dataset_name="all",
-    output_dir="plots",
-    xlim=DEFAULT_XLIM,
-    subjects=None,
-    example_pipelines=None,
-    n_examples=3,
-    subject_colors=None,
-    dataset_colors=None,
-    bins=25,
-    sample_xlim=0.30,
-):
-    """``plot_ranks_explainer``, with column C drawn for every dataset at once.
+def dataset_profiles(stats_by_dataset, metric, cap, order_by):
+    """Profile every dataset, and rank the pipelines by *order_by*.
 
-    A and B are the explainer's, unchanged, and read one dataset: the raw
-    repetitions of one connection per subject, then the metric of each of
-    those histograms.  C is the ranking, but with one curve per dataset in
-    every pipeline's row and one mean column per dataset, so a pipeline can
-    be read across datasets along a single row.
+    Returns ``(profiles_by_dataset, order)``: the ``Profiles`` of each dataset,
+    keyed as *stats_by_dataset* is, and the pipelines of *order_by* least
+    variable first -- the rows of the multi-dataset ranking, top to bottom.
+    Each dataset is ranked by its mean, the statistic that ranking prints, so
+    the numbers read down its column in order.
 
-    The rows are ranked by the mean of *order_by* alone.  Every dataset ranks the
-    pipelines slightly differently; putting three orders in one figure is
-    impossible, so one is chosen, named in the caption, and the others are
-    shown against it -- which is the comparison worth seeing, since it is
-    where the orders disagree that a ranking stops being a property of the
-    pipelines and starts being a property of the dataset.
-
-    Cost: the profiles are built one dataset at a time and only the histograms
-    and summaries are kept, so peak memory is set by the largest single
-    dataset rather than by all of them together -- as long as the datasets
-    were opened with ``cache=False``, which is what the CLI does and what
-    ``pipeline_profiles`` explains.
-
-    Parameters
-    ----------
-    stats_by_dataset : mapping of str to xr.Dataset
-        Pre-computed statistics per dataset.  C draws them in this order, and
-        the names are what the figure prints.
-    raw_ds : xr.Dataset
-        Raw connectivity for columns A and B, from *example_dataset*.
-    cell : int or str
-        Connection shown in columns A and B.
-    example_dataset : str
-        Which dataset A and B unpack; must be a key of *stats_by_dataset* and
-        must be the dataset *raw_ds* holds the repetitions of.
-    order_by : str
-        Which dataset's ranking sets the row order, least variable first.
-    dataset_colors : mapping of str to str or None
-        Colour per dataset.  Defaults to ``DATASET_PALETTE`` in the order the
-        datasets are given.
-
-    Returns
-    -------
-    matplotlib.Figure
+    A pipeline one dataset has and *order_by* lacks has no row to go in; it is
+    reported here rather than dropped without a word.
     """
-    metric = _validate_metric(metric)
-    metric_short = _metric_short_name(metric)
-    output_dir = Path(output_dir)
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    for name, label in (("example_dataset", example_dataset), ("order_by", order_by)):
-        if label not in stats_by_dataset:
-            raise KeyError(
-                f"{name}={label!r} is not one of the datasets: "
-                f"{list(stats_by_dataset)}"
-            )
-
     profiles_by_dataset = {}
     for label, stats_ds in stats_by_dataset.items():
         start = time.perf_counter()
         profiles_by_dataset[label] = pipeline_profiles(
-            # Ranked by the same statistic column C prints, so the numbers
-            # read down the column in order.
-            stats_ds, metric=metric, cap=xlim, sort_by="mean",
+            stats_ds, metric=metric, cap=cap, sort_by="mean",
         )
         print(f"  {label}: {dict(stats_ds.sizes)} profiled in "
               f"{time.perf_counter() - start:.1f}s")
@@ -1269,164 +550,553 @@ def plot_ranks_grand_explainer(
             print(f"  {label} adds {extra}, which {order_by} does not rank, "
                   "so they are not drawn")
 
-    if example_pipelines is None:
-        example_pipelines = _example_pipelines(summary, n_examples)
-    unranked = [p for p in example_pipelines if p not in summary.index]
-    if unranked:
-        raise KeyError(f"Example pipelines not in the {order_by} ranking: {unranked}")
-    unmeasured = [
-        p for p in example_pipelines
-        if p not in profiles_by_dataset[example_dataset].summary.index
-    ]
-    if unmeasured:
-        raise KeyError(
-            f"Example pipelines missing from {example_dataset}, which columns A "
-            f"and B are drawn from: {unmeasured}"
-        )
-    # Rows run in ranking order, as in column C.
-    rows = [p for p in order if p in set(example_pipelines)]
+    return profiles_by_dataset, order
 
-    if subjects is None:
-        subjects = [str(s) for s in raw_ds.subject.values]
-    if subject_colors is None:
-        subject_colors = {
-            s: SUBJECT_PALETTE[i % len(SUBJECT_PALETTE)]
-            for i, s in enumerate(subjects)
-        }
+
+# ---------------------------------------------------------------------------
+# Steps: one connection, one participant, every participant, every pipeline
+# ---------------------------------------------------------------------------
+
+# The spread panel A measures is marked in grey, against the dataset colour of
+# the histogram it is measured from.
+FOCUS_COLOR = "0.2"
+
+# Near-black picks out what a panel carries into the next one: A's connection
+# where it reappears in B, and B's participant where they reappear in C.  It
+# belongs to no dataset, so it cannot be mistaken for one of the curves -- red,
+# the first choice, is the colour of OASIS, which panels A to C are drawn in.
+HIGHLIGHT_COLOR = "#111111"
+
+# Background of the ranking row that panel C draws in full.
+HIGHLIGHT_FACE = "0.93"
+
+# How panel A names the number it brackets.  The robust IQR is spelled out,
+# because its bracket spans the quartiles while its value is smaller than that.
+SPREAD_LABELS = {
+    "iqr": "IQR", "robust_iqr": "IQR / 1.349", "std": "SD", "robust_std": "robust SD",
+}
+
+# The steps figure is drawn at the size it prints: the width of an A4 page less
+# 15 mm margins either side.  Every size below is therefore the size on paper,
+# and no text is set smaller than STEPS_SMALL_SIZE.
+A4_TEXT_WIDTH = 180 / 25.4
+# Arial, as journals ask, and as exp_design/exp_fig.py sets.  Helvetica is not
+# first, as it is there: matplotlib reads only the regular face out of macOS's
+# Helvetica.ttc, so bold text -- the panel letters -- silently comes out
+# regular.  Liberation Sans and Nimbus Sans are the free look-alikes a Linux
+# cluster is likelier to have; DejaVu Sans ships with matplotlib.
+STEPS_FONTS = ("Arial", "Liberation Sans", "Nimbus Sans", "DejaVu Sans")
+
+
+def _first_installed(families):
+    """The first of *families* matplotlib can find; the last is always there."""
+    installed = {font.name for font in fontManager.ttflist}
+    return next(family for family in families if family in installed)
+
+
+STEPS_RC = {
+    # One family, named outright.  Text keeps the family it was made with, so
+    # a named face survives the figure being drawn again outside these
+    # settings, as a notebook does when it shows the returned figure, where
+    # "sans-serif" would be looked up afresh.  And naming only the one that is
+    # installed spares a warning for every other on every lookup.
+    "font.family": _first_installed(STEPS_FONTS),
+    "font.size": 8,
+    "axes.labelsize": 8,
+    "axes.labelcolor": "0.25",
+    "axes.labelpad": 2.5,
+    "axes.linewidth": 0.6,
+    "xtick.labelsize": 7,
+    "ytick.labelsize": 7,
+    "xtick.color": "0.25",
+    "ytick.color": "0.25",
+    "xtick.major.size": 2.5,
+    "ytick.major.size": 2.5,
+    "xtick.major.width": 0.6,
+    "ytick.major.width": 0.6,
+    "xtick.major.pad": 2,
+    "ytick.major.pad": 2,
+    "legend.fontsize": 7,
+}
+STEPS_LETTER = dict(PANEL_LABEL, fontsize=12)
+STEPS_PIPELINE_SIZE = 8
+STEPS_SMALL_SIZE = 6.5
+
+
+def _spread(values, metric):
+    """One connection's metric, recomputed from its repetitions, and its span.
+
+    Returns ``(value, (low, high))``: the number the statistics file should hold
+    for *values*, and the two points panel A marks to show what it measures --
+    the quartiles for the IQR and its robust form, one standard deviation
+    either side of the mean for the STD, and one robust SD either side of the
+    median for the robust STD.  Computed the way ``compute_stats`` computes
+    them (linear quantiles, ``ddof=0``), so the two can be compared.
+    """
+    if metric == "std":
+        mean, std = np.mean(values), np.std(values)
+        return std, (mean - std, mean + std)
+    if metric == "robust_std":
+        median = np.median(values)
+        robust_std = np.median(np.abs(values - median)) / MAD_PER_SIGMA
+        return robust_std, (median - robust_std, median + robust_std)
+    q1, q3 = np.quantile(values, (0.25, 0.75))
+    scale = {"iqr": 1.0, "robust_iqr": IQR_PER_SIGMA}[metric]
+    return (q3 - q1) / scale, (q1, q3)
+
+
+def _position(coordinate, label, what):
+    """Where *label* sits along *coordinate*, matched as a string.
+
+    By position rather than by ``.sel``, so a label given on the command line
+    finds a subject whether the file stores its IDs as strings or as numbers.
+    """
+    labels = [str(value) for value in coordinate.values]
+    if str(label) not in labels:
+        raise KeyError(f"{what} {label!r} not found. The first few: {labels[:5]}")
+    return labels.index(str(label))
+
+
+def _closest_edge(stats_ds, metric, pipeline, subject_position, target):
+    """The connection whose *metric* lies nearest *target*, for one participant.
+
+    Returns ``(label, value)``.  Many connections can lie about as near; the
+    first of them in the file's order is taken, so every run picks the same
+    one, whatever the shape of its repetitions.
+    """
+    values = (
+        stats_ds[metric].sel(pipeline=pipeline).isel(subject=subject_position).values
+    )
+    distance = np.abs(values - target)
+    if np.isnan(distance).all():
+        raise ValueError(f"Every {metric} value under {pipeline} is NaN.")
+    index = int(np.nanargmin(distance))
+    return str(stats_ds.cell.values[index]), float(values[index])
+
+
+def _extreme_edge(stats_ds, metric, pipeline):
+    """The largest *metric* of that pipeline, over every participant and connection.
+
+    Returns ``(subject, cell, value)``: the one connection of the one
+    participant that varies most, which is what a figure drawn to show how far
+    the tails reach should unpack.
+    """
+    values = stats_ds[metric].sel(pipeline=pipeline).transpose("cell", "subject")
+    array = values.values
+    if np.isnan(array).all():
+        raise ValueError(f"Every {metric} value under {pipeline} is NaN.")
+    cell, subject = np.unravel_index(np.nanargmax(array), array.shape)
+    return (
+        str(values.subject.values[subject]),
+        str(values.cell.values[cell]),
+        float(array[cell, subject]),
+    )
+
+
+def _even_ticks(cap, max_ticks=6):
+    """Round tick positions from 0 to *cap*, at most *max_ticks* of them.
+
+    The steps figure draws the same axis on panels a third of a page wide and
+    on one twice that, so the step that suits the wide one crowds the narrow
+    ones as soon as the cap grows.
+    """
+    for step in (0.05, 0.1, 0.2, 0.5, 1.0):
+        if cap / step + 1 <= max_ticks:
+            break
+    return np.arange(0, cap + step / 2, step)
+
+
+def _write_provenance(path, figure, metric, xlim, dataset, pipeline, subject,
+                      edge_label, value, order_by, profiles_by_dataset):
+    """Write what the figure draws, beside it, since the figure itself cannot.
+
+    The connection is deliberately not printed on the figure, which leaves no
+    record of which one it was; and the numbers the text quotes -- how far the
+    tails reach, how much lies beyond the axis -- are in the profiles this run
+    already built.  Both go here.
+    """
+    lines = [
+        f"figure: {figure}",
+        f"metric: {metric}",
+        f"x-axis cap: {xlim}",
+        f"panels A-C: {dataset}, {pipeline}, participant {subject}",
+        f"connection: {edge_label}",
+        f"value: {value:.4f}",
+        f"panel D: {', '.join(profiles_by_dataset)} (rows ranked by {order_by})",
+        "",
+        "Per pipeline and dataset, over every connection of every participant.",
+        "mean, median, p99 and max are of all values; frac_beyond_cap counts",
+        f"those above the cap of {xlim}, which are drawn nowhere.",
+        "",
+        "",
+    ]
+    table = pd.concat(
+        {label: profiles.summary for label, profiles in profiles_by_dataset.items()},
+        names=["dataset"],
+    )
+    Path(path).write_text(
+        "\n".join(lines) + table.to_csv(sep="\t", float_format="%.6f")
+    )
+    print(f"  and what it draws: {path}")
+
+
+def _style_step_axis(ax):
+    """The quiet axis styling the explainer panels share."""
+    for spine in ax.spines.values():
+        spine.set_color("0.7")
+    sns.despine(ax=ax)
+
+
+def _text_width(texts, size):
+    """Width in inches of the widest of *texts*, set at *size* points."""
+    font = FontProperties(size=size)
+    return max(TextPath((0, 0), text, prop=font).get_extents().width
+               for text in texts) / 72
+
+
+@plt.rc_context(STEPS_RC)
+def plot_ranks_steps(
+    stats_by_dataset,
+    raw_ds,
+    cell,
+    dataset,
+    pipeline,
+    order_by,
+    subject=None,
+    metric="iqr",
+    output_dir="plots",
+    xlim=DEFAULT_XLIM,
+    dataset_colors=None,
+    bins=25,
+    target_value=None,
+    extreme=False,
+):
+    """Build the multi-dataset ranking up one dimension at a time.
+
+    The ranking pools a metric over repetitions, connections, participants,
+    pipelines and datasets at once.  This figure adds them one by one, for a
+    single pipeline of a single dataset, and then shows the ranking they add
+    up to:
+
+    A   one participant, one connection: the Pearson r of every repetition,
+        with the span the metric measures bracketed and its value printed;
+    B   the same participant, every connection: the density of the metric,
+        with a dark tick where A's connection falls;
+    C   every participant, every connection: the pooled density, with B's
+        participant outlined in near-black inside it;
+    D   the ranking itself, every pipeline of every dataset, one curve and one
+        mean column per dataset, with the row C draws shaded.
+
+    C is that row's *dataset* curve exactly, taken from the same profiles, and
+    B, C and D share one metric axis.  A's printed value is read from the
+    statistics file and checked against the repetitions it is drawn from, so
+    the figure cannot show one number in A and place another in B.
+
+    Parameters
+    ----------
+    stats_by_dataset : mapping of str to xr.Dataset
+        Pre-computed statistics per dataset, drawn in this order in D.
+    raw_ds : xr.Dataset
+        Raw connectivity of *dataset*, for panel A.
+    cell : int, str or None
+        The connection panel A draws, or None to let *target_value* or
+        *extreme* pick it.
+    dataset : str
+        Which dataset A-C unpack; a key of *stats_by_dataset*.
+    pipeline : str
+        Which pipeline A-C unpack, and the row of D they explain.
+    order_by : str
+        Which dataset's ranking sets the rows of D, least variable first.
+    subject : str or None
+        The participant of A and B.  Defaults to the first in *dataset*.
+    dataset_colors : mapping of str to str or None
+        Colour per dataset.  Defaults to ``DATASET_PALETTE`` in the order the
+        datasets are given; A-C take the colour of *dataset*.
+    target_value : float or None
+        Draw in A the connection whose metric, for *subject* under
+        *pipeline*, lies nearest this value.
+    extreme : bool
+        Draw in A the largest metric of *pipeline* over every participant and
+        connection, which also settles who *subject* is.  Give exactly one of
+        *cell*, *target_value* and *extreme*.
+
+    Returns
+    -------
+    matplotlib.Figure
+    """
+    metric = _validate_metric(metric)
+    metric_short = _metric_short_name(metric)
+    axis_name = METRIC_AXIS_NAMES[metric]
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    chosen = [
+        name for name, given in
+        (("cell", cell is not None), ("target_value", target_value is not None),
+         ("extreme", extreme))
+        if given
+    ]
+    if len(chosen) != 1:
+        raise ValueError(
+            "Panel A needs exactly one connection: give cell, target_value or "
+            f"extreme, not {chosen or 'none of them'}."
+        )
+    if extreme and subject is not None:
+        raise ValueError(
+            f"extreme picks the participant as well, so it cannot be asked for "
+            f"{subject!r}."
+        )
+    for name, label in (("dataset", dataset), ("order_by", order_by)):
+        if label not in stats_by_dataset:
+            raise KeyError(
+                f"{name}={label!r} is not one of the datasets: "
+                f"{list(stats_by_dataset)}"
+            )
+    stats_ds = stats_by_dataset[dataset]
+    if pipeline not in stats_ds.pipeline.values:
+        raise KeyError(
+            f"Pipeline {pipeline!r} is not in {dataset}. "
+            f"Available: {sorted(map(str, stats_ds.pipeline.values))}"
+        )
+    # Checked before any dataset is profiled, which on the large ones takes
+    # minutes: a stats file older than the metric should fail at once.
+    stale = [label for label, ds in stats_by_dataset.items() if metric not in ds]
+    if stale:
+        raise KeyError(
+            f"No {metric!r} in the statistics of {stale}; re-run "
+            "compute_stats_xarray.py on them."
+        )
+    if extreme:
+        subject, cell, largest = _extreme_edge(stats_ds, metric, pipeline)
+        print(f"  largest {metric_short} of {pipeline} in {dataset}: {largest:.4f}")
+    elif subject is None:
+        subject = str(stats_ds.subject.values[0])
+    print(f"  participant: {subject}")
+    # Named in the log: a cluster without Arial draws the figure in whichever
+    # of STEPS_FONTS it does have.
+    print(f"  font: {STEPS_RC['font.family']}")
+    stats_subject = _position(stats_ds.subject, subject, f"Subject in {dataset}")
+    raw_subject = _position(raw_ds.subject, subject, "Subject in the raw file")
+    if target_value is not None:
+        cell, nearest = _closest_edge(
+            stats_ds, metric, pipeline, stats_subject, target_value,
+        )
+        # The largest as well, so a target the data never reaches is plain to
+        # see rather than silently answered with whatever came closest.
+        largest = float(stats_ds[metric].sel(pipeline=pipeline).max())
+        print(f"  connection with the {metric_short} nearest {target_value}: "
+              f"{nearest:.4f} (the largest in {dataset} is {largest:.4f})")
+
     if dataset_colors is None:
         dataset_colors = {
             label: DATASET_PALETTE[i % len(DATASET_PALETTE)]
             for i, label in enumerate(stats_by_dataset)
         }
+    color = dataset_colors[dataset]
 
-    _, _, edge_label = select_edge(raw_ds, cell)
-    print(f"  example edge {cell!r} -> {edge_label}")
-
-    _configure_plot_style()
-
-    cap = profiles_by_dataset[order_by].bin_edges[-1]
-    ridge_label_size = 11
-    n_rows, n_pipelines = len(rows), len(order)
-    fig_width = 19.0
-    plot_height = max(n_rows * 3.0, n_pipelines * 0.42)
-    fig = plt.figure(figsize=(fig_width, plot_height + 2.05))
-    gs = fig.add_gridspec(
-        n_rows, 3, width_ratios=[1.0, 0.85, 1.9], wspace=0.18, hspace=0.30,
+    profiles_by_dataset, order = dataset_profiles(
+        stats_by_dataset, metric, xlim, order_by,
     )
+    if pipeline not in order:
+        raise KeyError(f"Pipeline {pipeline!r} is not in the {order_by} ranking.")
+    pooled = profiles_by_dataset[dataset]
+    edges = pooled.bin_edges
+    bin_width = edges[1] - edges[0]
 
-    axes = np.empty((n_rows, 2), dtype=object)
-    for r in range(n_rows):
-        axes[r, 0] = fig.add_subplot(gs[r, 0], sharex=axes[0, 0] if r else None)
-        axes[r, 1] = fig.add_subplot(gs[r, 1], sharex=axes[0, 1] if r else None)
+    # --- A: the repetitions of one connection, and the metric they give ---
+    edge, _, edge_label = select_edge(raw_ds, cell)
+    print(f"  example edge {cell!r} -> {edge_label}")
+    repetitions = edge.sel(pipeline=pipeline).isel(subject=raw_subject).values
+    repetitions = repetitions[~np.isnan(repetitions)]
+    if repetitions.size == 0:
+        raise ValueError(
+            f"{subject} has no repetitions of {edge_label} under {pipeline}."
+        )
+    value = float(
+        stats_ds[metric].sel(cell=edge_label, pipeline=pipeline)
+        .isel(subject=stats_subject)
+    )
+    recomputed, span = _spread(repetitions, metric)
+    if not np.isclose(value, recomputed, rtol=1e-6, atol=1e-9):
+        raise ValueError(
+            f"The {metric} of {edge_label} for {subject} under {pipeline} is "
+            f"{value} in the statistics of {dataset} but {recomputed} from the "
+            "raw repetitions: the two files do not come from the same data."
+        )
+    if value > xlim:
+        print(f"  note: its {metric_short} of {value:.3f} lies beyond the "
+              f"x-axis cap of {xlim}, so panel B draws no tick for it")
 
-    ridge_gs = gs[:, 2].subgridspec(n_pipelines, 1, hspace=0.05)
+    # --- B: every connection of that participant, as a density ---
+    subject_profiles = pipeline_profiles(
+        stats_ds.isel(subject=[stats_subject]).sel(pipeline=[pipeline]),
+        metric=metric, cap=xlim,
+    )
+    subject_density = subject_profiles.proportions[0] / bin_width
+
+    # --- C: every connection of every participant, i.e. D's row ---
+    pooled_density = pooled.proportions[pooled.summary.index.get_loc(pipeline)] / bin_width
+
+    # --- Layout, in inches, so the figure is exactly as wide as the page ---
+    n_pipelines = len(order)
+    width = A4_TEXT_WIDTH
+    # Left of the axes: A's count label and ticks.  Between the top panels:
+    # the density label and ticks of B and C.  Right of them: half of C's
+    # last tick label, which is centred on the axis end.
+    left, right_pad, top_right_pad, panel_gap = 0.40, 0.06, 0.12, 0.5
+    # Top to bottom: panel letters and headings; A to C; their axis labels,
+    # D's letter and the diagonal dataset headers; D's rows; D's axis label.
+    top_margin, panel_height, gap, row_height, bottom_margin = 0.36, 1.65, 1.0, 0.24, 0.38
+    ridges_top = top_margin + panel_height + gap
+    height = ridges_top + n_pipelines * row_height + bottom_margin
+    fig = plt.figure(figsize=(width, height))
+
+    panel_width = (width - left - top_right_pad - 2 * panel_gap) / 3
+    top = fig.add_gridspec(
+        1, 3, left=left / width, right=1 - top_right_pad / width,
+        top=1 - top_margin / height,
+        bottom=1 - (top_margin + panel_height) / height,
+        wspace=panel_gap / panel_width,
+    )
+    one_ax = fig.add_subplot(top[0])
+    subject_ax = fig.add_subplot(top[1])
+    pool_ax = fig.add_subplot(top[2], sharex=subject_ax)
+
+    # D's means and pipeline names are placed in fractions of its ridge width,
+    # so that width is solved for: the widest name has to end at the page edge.
+    name_width = _text_width(order, STEPS_PIPELINE_SIZE)
+    ridge_width = (width - left - right_pad - name_width) / _dataset_label_x(
+        len(profiles_by_dataset)
+    )
+    ridge_gs = fig.add_gridspec(
+        n_pipelines, 1, left=left / width, right=(left + ridge_width) / width,
+        top=1 - ridges_top / height, bottom=bottom_margin / height, hspace=0.05,
+    )
     ridge_axes = [fig.add_subplot(ridge_gs[0])]
     ridge_axes += [
         fig.add_subplot(ridge_gs[i], sharex=ridge_axes[0])
         for i in range(1, n_pipelines)
     ]
 
-    example_stats = stats_by_dataset[example_dataset]
-    sample_max = 0.0
-    for r, pipeline in enumerate(rows):
-        hist_ax, sample_ax = axes[r]
-
-        plot_edge_histograms(
-            raw_ds, cell, pipeline, subjects=subjects, ax=hist_ax, bins=bins,
-            subject_colors=subject_colors, show_legend=False, title="",
-        )
-        hist_ax.set_ylabel("Count", fontsize=13, color="0.25")
-        hist_ax.annotate(
-            pipeline, xy=(0, 1), xycoords="axes fraction",
-            xytext=(0, 6), textcoords="offset points",
-            ha="left", va="baseline", fontsize=16, color="#222222",
-        )
-
-        values = _edge_metric_values(
-            example_stats, metric, edge_label, pipeline, subjects
-        )
-        sample = np.fromiter(values.values(), dtype=float)
-        sample_max = max(sample_max, sample.max())
-        if sample.size > 1 and np.ptp(sample) > 0:
-            sns.kdeplot(
-                x=sample, ax=sample_ax, fill=True, linewidth=1.1,
-                bw_adjust=0.8, clip=(0, None),
-                # B is one curve, not three stacked, so it keeps the fill the
-                # single-dataset explainer gives it.
-                color=dataset_colors[example_dataset], alpha=RIDGE_FILL_ALPHA,
-            )
-        else:
-            sample_ax.set_ylim(0, 1)
-        for subject, value in values.items():
-            sample_ax.vlines(
-                value, 0, 0.2, transform=sample_ax.get_xaxis_transform(),
-                color=subject_colors[subject], linewidth=2.5,
-            )
-
-        sample_ax.set_ylabel("")
-        sample_ax.tick_params(left=False, labelleft=False)
-        sns.despine(ax=sample_ax, left=True)
-        for ax in axes[r]:
-            ax.tick_params(labelsize=12, colors="0.25")
-            for spine in ax.spines.values():
-                spine.set_color("0.7")
-
-    sample_cap = min(cap, max(sample_xlim, np.ceil(sample_max / 0.1) * 0.1))
-    _apply_metric_axis(
-        list(axes[:, 1]), sample_cap, ticks=np.arange(0, sample_cap + 0.05, 0.1),
+    # --- A ---
+    counts, _, _ = one_ax.hist(
+        repetitions, bins=bins, color=color, histtype="stepfilled",
+        alpha=0.45, edgecolor=color, linewidth=0.6,
     )
+    # Headroom above the tallest bar for the bracket and its label.  The
+    # dashed lines stop at the bracket, so they do not run through the label.
+    one_ax.set_ylim(0, counts.max() * 1.45)
+    one_ax.yaxis.set_major_locator(plt.MaxNLocator(integer=True))
+    bracket_y = counts.max() * 1.12
+    one_ax.vlines(span, 0, bracket_y, color=FOCUS_COLOR, linestyle="--",
+                  linewidth=0.8)
+    one_ax.annotate(
+        "", xy=(span[0], bracket_y), xytext=(span[1], bracket_y),
+        arrowprops=dict(arrowstyle="<->", color=FOCUS_COLOR, linewidth=0.8,
+                        mutation_scale=7, shrinkA=0, shrinkB=0),
+    )
+    one_ax.text(
+        np.mean(span), counts.max() * 1.17,
+        f"{SPREAD_LABELS[metric]} = {value:.3f}",
+        ha="center", va="bottom", fontsize=7.5, color=FOCUS_COLOR,
+    )
+    one_ax.set_xlabel("Pearson r")
+    one_ax.set_ylabel("Count")
 
+    # --- B ---
+    subject_ax.stairs(subject_density, edges, fill=True, color=color,
+                      alpha=RIDGE_FILL_ALPHA, linewidth=0)
+    subject_ax.stairs(subject_density, edges, color=color, linewidth=0.8)
+    subject_ax.vlines(
+        value, 0, 0.25, transform=subject_ax.get_xaxis_transform(),
+        color=HIGHLIGHT_COLOR, linewidth=1.6, label="connection in A",
+    )
+    subject_ax.set_ylim(0, subject_density.max() * 1.08)
+
+    # --- C ---
+    pool_ax.stairs(pooled_density, edges, fill=True, color=color,
+                   alpha=RIDGE_FILL_ALPHA, linewidth=0)
+    pool_ax.stairs(pooled_density, edges, color=color, linewidth=0.8)
+    # A touch heavier than the pooled outline, so the one participant stands
+    # out from the pool they are part of.
+    pool_ax.stairs(subject_density, edges, color=HIGHLIGHT_COLOR, linewidth=0.9,
+                   label="participant in B")
+    pool_ax.set_ylim(0, max(pooled_density.max(), subject_density.max()) * 1.08)
+
+    for ax in (subject_ax, pool_ax):
+        # Only the metric: what each value pools is said by the heading
+        # above the panel.
+        ax.set_xlabel(axis_name)
+        ax.set_ylabel("Density")
+        ax.legend(frameon=False, loc="upper right", handlelength=1.2,
+                  borderaxespad=0.2)
+    # These two are a third of the page wide, so they take fewer ticks than
+    # panel D, which is twice that and keeps the default.
+    _apply_metric_axis([subject_ax, pool_ax], xlim, ticks=_even_ticks(xlim))
+    for ax in (one_ax, subject_ax, pool_ax):
+        _style_step_axis(ax)
+
+    for ax, heading in (
+        (one_ax, "one participant, one connection"),
+        (subject_ax, "one participant, all connections"),
+        (pool_ax, "all participants, all connections"),
+    ):
+        ax.annotate(
+            heading, xy=(0, 1), xycoords="axes fraction",
+            xytext=(0, 4), textcoords="offset points",
+            ha="left", va="baseline", color="#222222",
+        )
+
+    # --- D: the ranking, with the row C draws picked out ---
     _draw_dataset_ridges(
         ridge_axes, profiles_by_dataset, order, dataset_colors,
-        label_size=ridge_label_size,
+        label_size=STEPS_PIPELINE_SIZE, stat_size=STEPS_SMALL_SIZE,
+        line_width=0.8,
+        # At this width the mean columns are about 0.3 in apart, narrower
+        # than a dataset name laid at the default 30 degrees; at 60 degrees
+        # the longest name drops about 0.45 in below its anchor.
+        header_rotation=60, header_y=2.9,
     )
-    ridge_axes[-1].set_xlabel(_pooled_metric_label(metric_short), fontsize=14,
-                              color="0.25")
-    ridge_axes[-1].tick_params(labelsize=12, colors="0.25")
+    ridge_axes[order.index(pipeline)].set_facecolor(HIGHLIGHT_FACE)
+    ridge_axes[-1].set_xlabel(_pooled_metric_label(axis_name))
 
-    for ax in axes[:-1].ravel():
-        ax.set_xlabel("")
-        ax.tick_params(labelbottom=False)
-    axes[-1, 0].set_xlabel("Pearson r", fontsize=14, color="0.25")
-    axes[-1, 1].set_xlabel(f"{metric_short}s for each connection", fontsize=14,
-                           color="0.25")
-
-    _subject_legend(axes[0, 0], subjects, fontsize=11, frameon=False,
-                    loc="upper left")
-
-    for ax, letter in ((axes[0, 0], "A"), (axes[0, 1], "B"),
-                       (ridge_axes[0], "C")):
+    for ax, letter in ((one_ax, "A"), (subject_ax, "B"), (pool_ax, "C"),
+                       (ridge_axes[0], "D")):
         ax.annotate(letter, xy=(0, 1), xycoords="axes fraction",
-                    xytext=(0, 28), textcoords="offset points",
-                    ha="left", va="baseline", **PANEL_LABEL)
+                    xytext=(0, 14), textcoords="offset points",
+                    ha="left", va="baseline", **STEPS_LETTER)
 
-    # Room on the right for one mean column per dataset and, outside them,
-    # the longest pipeline name at roughly 0.6 em per character.
-    longest = max(len(p) for p in order)
-    label_width = 0.6 * longest * ridge_label_size / 72
-    stat_width = 0.5 * len(profiles_by_dataset)
-    fig_height = fig.get_figheight()
-    fig.subplots_adjust(
-        left=0.85 / fig_width,
-        right=1 - (label_width + stat_width + 0.25) / fig_width,
-        top=1 - 0.72 / fig_height, bottom=0.7 / fig_height,
+    # Saved at its exact size rather than cropped to its contents, so the
+    # figure placed on the page is the width the fonts were chosen for.  The
+    # cap goes in the name only when it is not the usual one, so the capped
+    # figure and one drawn out to the end of the tails can sit side by side.
+    output_path = figure_path(
+        output_dir, "all", metric_short, "steps",
+        qualifier="" if xlim == DEFAULT_XLIM else f"xlim{xlim:g}",
     )
-
-    output_path = figure_path(output_dir, dataset_name, metric_short, "grand")
-    fig.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white")
+    fig.savefig(output_path, dpi=300, facecolor="white")
     plt.close(fig)
-    print(f"Saved {metric_short} grand explainer: {output_path}")
+    print(f"Saved {metric_short} steps figure ({width * 25.4:.0f} x "
+          f"{height * 25.4:.0f} mm): {output_path}")
+    _write_provenance(
+        output_path.with_suffix(".txt"), output_path.name, metric, xlim,
+        dataset, pipeline, subject, edge_label, value, order_by,
+        profiles_by_dataset,
+    )
 
     return fig
+
 
 # ---------------------------------------------------------------------------
 # CLI
 # ---------------------------------------------------------------------------
 
-RIDGES = ("binned", "kde")
+# What the script can draw.  The ranking works from the statistics alone; the
+# steps figure opens the raw repetitions as well.
+FIGURES = ("ranking", "steps")
 
 
-def _dataset_label(path: Path) -> str:
+def dataset_label(path: Path) -> str:
     """What a dataset is called in the figures: its filename, minus the rest."""
     return path.stem.removesuffix("_stats")
 
@@ -1444,59 +1114,63 @@ def parse_args():
                         help="Name for plot titles (default: derived from stats-nc filename)")
     parser.add_argument("--plot-dir", type=Path, default=Path("plots_ranks"))
     parser.add_argument("--overall-only", action="store_true")
-    parser.add_argument("--ridge", choices=RIDGES, default="binned",
-                        help="Which ridge plot to draw: 'binned' (plot_ranks_binned, "
-                             "shared-bin histograms off the xarray) or 'kde' "
-                             "(plot_ranks, the original KDE over the dataframes). "
-                             "--xlim applies to 'binned' only.")
     parser.add_argument("--xlim", type=float, default=DEFAULT_XLIM,
-                        help=f"Upper x-axis limit for the ridges (default: "
-                             f"{DEFAULT_XLIM}). The fraction of edges beyond it is "
-                             "printed per row.")
-    parser.add_argument("--raw-nc", type=Path, default=None,
-                        help="Raw connectivity NetCDF (with the repetition dimension). "
-                             "When given, an extra figure pairs the ridges with "
-                             "per-edge histograms.")
+                        help=f"Upper x-axis limit of the steps figure (default: "
+                             f"{DEFAULT_XLIM}). A cap other than the default is "
+                             "added to the figure's name, and the fraction of "
+                             "connections beyond it is written to its .txt.")
+    parser.add_argument("--figures", choices=FIGURES, nargs="+",
+                        default=["ranking"],
+                        help="Which figures to draw (default: ranking). 'ranking' "
+                             "is the ridge plot, 'steps' builds it up one "
+                             "dimension at a time.")
+    steps = parser.add_argument_group(
+        "steps figure",
+        "Drawn with --figures steps. Panels A to C unpack one pipeline of the "
+        "dataset --stats-nc and --raw-nc hold, and panel D is the ranking of "
+        "every dataset in --steps-stats-nc.",
+    )
+    steps.add_argument("--raw-nc", type=Path, default=None,
+                       help="Raw connectivity NetCDF (with the repetition "
+                            "dimension) of the dataset --stats-nc summarises")
     # An index is a position in the lower triangle, so the same number means a
     # different ROI pair under a different atlas size.  Prefer the label when
     # comparing datasets.
-    cell = parser.add_mutually_exclusive_group()
+    cell = steps.add_mutually_exclusive_group()
     cell.add_argument("--cell-index", type=int, default=76626,
-                      help="Edge shown in the histogram column, by position "
-                           "(default: 76626, PCC/mPFC right hemisphere in the "
-                           "400-ROI atlas -- NOT the same edge in a 434-ROI atlas)")
+                      help="Connection of panel A, by position (default: 76626, "
+                           "PCC/mPFC right hemisphere in the 400-ROI atlas -- NOT "
+                           "the same connection in a 434-ROI atlas)")
     cell.add_argument("--cell-label", type=str, default=None,
-                      help="Edge shown in the histogram column, by atlas label. "
-                           "Atlas-size independent, so prefer this across datasets.")
+                      help="Connection of panel A, by atlas label. Atlas-size "
+                           "independent, so prefer this across datasets.")
     cell.add_argument("--cell-regions", type=str, nargs=2, default=None,
                       metavar=("REGION_A", "REGION_B"),
-                      help="Edge shown in the histogram column, by two fragments "
-                           "of the region names. Survives prefix and 7- vs "
-                           "17-network naming differences, so this is the most "
-                           "portable option across datasets.")
-    grand = parser.add_argument_group(
-        "grand explainer",
-        "One extra figure: the explainer, with the ranking column drawn for "
-        "several datasets at once. Columns A and B stay with the dataset "
-        "--raw-nc holds the repetitions of.",
-    )
-    grand.add_argument("--grand-stats-nc", type=Path, nargs="+", default=None,
+                      help="Connection of panel A, by two fragments of the region "
+                           "names. Survives prefix and 7- vs 17-network naming "
+                           "differences, so this is the most portable option.")
+    steps.add_argument("--steps-pipeline", type=str, default=None, metavar="NAME",
+                       help="Pipeline that panels A to C unpack")
+    steps.add_argument("--steps-subject", type=str, default=None, metavar="ID",
+                       help="Participant of panels A and B (default: the first)")
+    picked = steps.add_mutually_exclusive_group()
+    picked.add_argument("--steps-target", type=float, default=None, metavar="VALUE",
+                        help="Draw in panel A the connection whose --metric, for "
+                             "that participant and pipeline, lies nearest VALUE "
+                             "(default: the --cell-* connection)")
+    picked.add_argument("--steps-extreme", action="store_true",
+                        help="Draw in panel A the largest --metric of that "
+                             "pipeline over every participant and connection, "
+                             "which also settles whom panels A and B are of, so "
+                             "it cannot be combined with --steps-subject")
+    steps.add_argument("--steps-stats-nc", type=Path, nargs="+", default=None,
                        metavar="STATS_NC",
-                       help="Stats files to draw in the ranking column, in the "
-                            "order they should be drawn. Needs --raw-nc. Each "
-                            "dataset is named after its file.")
-    grand.add_argument("--order-by", type=str, default=None, metavar="NAME",
-                       help="Dataset whose ranking sets the row order "
-                            "(default: the first of --grand-stats-nc)")
-    grand.add_argument("--example-dataset", type=str, default=None,
-                       metavar="NAME",
-                       help="Dataset behind columns A and B (default: named "
-                            "after the --raw-nc file)")
-    parser.add_argument("--example-subjects", type=str, nargs="*", default=None,
-                        help="Subjects overlaid in each histogram (default: all)")
-    parser.add_argument("--example-pipelines", type=str, nargs="*", default=None,
-                        help="Pipelines illustrated on the right (default: three "
-                             "spread across the ranking)")
+                       help="Stats files drawn in panel D, in the order they "
+                            "should be drawn, each named after its file "
+                            "(default: --stats-nc alone)")
+    steps.add_argument("--order-by", type=str, default=None, metavar="NAME",
+                       help="Dataset whose ranking sets the rows of panel D "
+                            "(default: the dataset of --stats-nc)")
     return parser.parse_args()
 
 
@@ -1507,23 +1181,31 @@ def main():
     if not stats_nc.exists():
         raise FileNotFoundError(f"Statistics file not found: {stats_nc}")
 
-    dataset_name = args.dataset_name or _dataset_label(stats_nc)
+    # Checked before anything is read, so a run that cannot draw what it was
+    # asked for says so immediately rather than after the ranking.
+    draw_steps = "steps" in args.figures
+    if draw_steps and args.raw_nc is None:
+        raise ValueError("--figures steps needs --raw-nc.")
+    if draw_steps and not args.raw_nc.exists():
+        raise FileNotFoundError(f"Raw connectivity file not found: {args.raw_nc}")
+    if draw_steps and args.steps_pipeline is None:
+        raise ValueError("--figures steps needs --steps-pipeline.")
+    if args.steps_extreme and args.steps_subject is not None:
+        raise ValueError(
+            "--steps-extreme picks the participant as well, so it cannot be "
+            f"combined with --steps-subject {args.steps_subject}."
+        )
+
+    dataset_name = args.dataset_name or dataset_label(stats_nc)
 
     print(f"Loading pre-computed stats from {stats_nc}")
     stats_ds = xr.open_dataset(stats_nc)
     print(f"  {dict(stats_ds.sizes)}")
     subjects = stats_ds.subject.values
 
-    if args.ridge == "binned":
-        def ridge(subject):
-            plot_ranks_binned(
-                stats_ds, metric=args.metric,
-                subject=subject, dataset_name=dataset_name,
-                output_dir=args.plot_dir, xlim=args.xlim,
-            )
-    else:
-        # The dataframes are only built for the KDE ridge: melting every edge of
-        # every subject costs ~17 GB on the large datasets.
+    if "ranking" in args.figures:
+        # Melting every connection of every participant costs ~17 GB on the
+        # large datasets, so the dataframes are built only when asked for.
         all_avgs_df, all_data_df = stats_to_dataframes(stats_ds, metric=args.metric)
 
         def ridge(subject):
@@ -1533,61 +1215,61 @@ def main():
                 output_dir=args.plot_dir,
             )
 
-    if not args.overall_only:
-        for subject in subjects:
-            ridge(subject)
+        if not args.overall_only:
+            for subject in subjects:
+                ridge(subject)
+        ridge(None)
 
-    ridge(None)
-
-    if args.raw_nc is not None:
-        if not args.raw_nc.exists():
-            raise FileNotFoundError(f"Raw connectivity file not found: {args.raw_nc}")
+    if draw_steps:
         print(f"Loading raw connectivity from {args.raw_nc}")
         raw_ds = xr.open_dataset(args.raw_nc)
-        if args.cell_regions is not None:
+        if args.steps_target is not None or args.steps_extreme:
+            cell = None  # picked from the statistics instead
+        elif args.cell_regions is not None:
             cell = find_edge(raw_ds, *args.cell_regions)
         elif args.cell_label is not None:
             cell = args.cell_label
         else:
             cell = args.cell_index
-        plot_ranks_with_examples(
-            stats_ds, raw_ds, cell,
-            metric=args.metric, dataset_name=dataset_name,
-            output_dir=args.plot_dir, xlim=args.xlim,
-            subjects=args.example_subjects,
-            example_pipelines=args.example_pipelines,
-        )
-        plot_ranks_explainer(
-            stats_ds, raw_ds, cell,
-            metric=args.metric, dataset_name=dataset_name,
-            output_dir=args.plot_dir, xlim=args.xlim,
-            subjects=args.example_subjects,
-            example_pipelines=args.example_pipelines,
-        )
 
-        if args.grand_stats_nc:
-            stats_by_dataset = {}
-            for stats_path in args.grand_stats_nc:
-                if not stats_path.exists():
-                    raise FileNotFoundError(f"Statistics file not found: {stats_path}")
-                print(f"Loading {stats_path}")
-                # cache=False: three datasets are read in turn, and xarray
-                # would otherwise hold every one of them until the process
-                # ends rather than the largest one at a time.
-                stats_by_dataset[_dataset_label(stats_path)] = xr.open_dataset(
-                    stats_path, cache=False,
-                )
-            plot_ranks_grand_explainer(
-                stats_by_dataset, raw_ds, cell,
-                example_dataset=args.example_dataset or _dataset_label(args.raw_nc),
-                order_by=args.order_by or next(iter(stats_by_dataset)),
-                metric=args.metric, output_dir=args.plot_dir, xlim=args.xlim,
-                subjects=args.example_subjects,
-                example_pipelines=args.example_pipelines,
+        # Panel D draws every dataset given; panels A to C unpack the one
+        # --stats-nc holds, which is therefore taken from the file already
+        # open rather than opened a second time.
+        labels = [
+            dataset_name if path == stats_nc else dataset_label(path)
+            for path in args.steps_stats_nc or [stats_nc]
+        ]
+        if dataset_name not in labels:
+            raise ValueError(
+                f"--steps-stats-nc has {labels}, none of which is "
+                f"{dataset_name!r}, the dataset panels A to C unpack. Panel "
+                "D has to draw it too, so add its statistics file."
             )
-            for ds in stats_by_dataset.values():
-                ds.close()
+        others = {}
+        for label, path in zip(labels, args.steps_stats_nc or [stats_nc]):
+            if label == dataset_name or label in others:
+                continue
+            if not path.exists():
+                raise FileNotFoundError(f"Statistics file not found: {path}")
+            print(f"Loading {path}")
+            # cache=False: the datasets are profiled in turn, and xarray
+            # would otherwise hold every one of them until the process
+            # ends rather than the largest one at a time.
+            others[label] = xr.open_dataset(path, cache=False)
 
+        plot_ranks_steps(
+            {label: others.get(label, stats_ds) for label in labels},
+            raw_ds, cell,
+            dataset=dataset_name,
+            pipeline=args.steps_pipeline,
+            order_by=args.order_by or dataset_name,
+            subject=args.steps_subject,
+            metric=args.metric, output_dir=args.plot_dir, xlim=args.xlim,
+            target_value=args.steps_target,
+            extreme=args.steps_extreme,
+        )
+        for ds in others.values():
+            ds.close()
         raw_ds.close()
 
     print("Done.")

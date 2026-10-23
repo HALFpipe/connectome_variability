@@ -136,8 +136,11 @@ def draw_repetition_circle(ax):
     ax.set_aspect("equal")
     ax.axis("off")
 
+    circle_r = 1.15  # wide enough to hold the "×100" label
+    arrow_r = circle_r + 0.30
+
     ax.add_patch(
-        plt.Circle((0, 0), 0.85, facecolor="#D6E6F5", edgecolor="#444444", lw=2.5, zorder=2)
+        plt.Circle((0, 0), circle_r, facecolor="#D6E6F5", edgecolor="#444444", lw=2.5, zorder=2)
     )
     ax.text(
         0, 0, "×100",
@@ -149,8 +152,8 @@ def draw_repetition_circle(ax):
         ax.add_patch(
             Arc(
                 (0, 0),
-                2.3,
-                2.3,
+                2 * arrow_r,
+                2 * arrow_r,
                 angle=0,
                 theta1=start,
                 theta2=start + 85,
@@ -160,8 +163,8 @@ def draw_repetition_circle(ax):
             )
         )
         end_rad = np.deg2rad(start + 85)
-        tip = np.array([1.15 * np.cos(end_rad), 1.15 * np.sin(end_rad)])
-        back = np.array([1.15 * np.cos(end_rad - 0.12), 1.15 * np.sin(end_rad - 0.12)])
+        tip = np.array([arrow_r * np.cos(end_rad), arrow_r * np.sin(end_rad)])
+        back = np.array([arrow_r * np.cos(end_rad - 0.12), arrow_r * np.sin(end_rad - 0.12)])
         ax.annotate(
             "",
             xy=tip,
@@ -759,8 +762,8 @@ def main():
     draw_cards(
         fig,
         items=[
-            ("Alzheimer's (AD)", "default mode network\ndysconnectivity", DISEASE_COLOR),
-            ("Schizophrenia (SCZ)", "thalamus-sensory\ndysconnectivity", "#8338EC"),
+            ("Alzheimer's (OASIS-3)", "default mode network\ndysconnectivity", DISEASE_COLOR),
+            ("Schizophrenia (CNP)", "thalamus-sensory\ndysconnectivity", "#8338EC"),
         ],
         y_start=0.945,
         spacing=0.233,

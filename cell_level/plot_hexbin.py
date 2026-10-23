@@ -6,7 +6,7 @@ Examples:
     python plot_hexbin.py data/ds_fm25_2.nc --all-pipelines --all-cells
 
     # From pre-computed stats NetCDF (large datasets like OASIS)
-    python plot_hexbin.py --stats-nc results/ds_oasis_stats.nc --all-pipelines --all-cells
+    python plot_hexbin.py --stats-nc results/OASIS_stats.nc --all-pipelines --all-cells
 """
 
 import argparse

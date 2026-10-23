@@ -1,7 +1,7 @@
 #!/bin/bash
 #SBATCH --job-name=stats
 #SBATCH --output=stats.%j.txt
-#SBATCH --time=1:00:00
+#SBATCH --time=0:40:00 #verified (for the three datasets)
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=64
@@ -26,9 +26,9 @@ mkdir --parents "${OUTPUT_DIR}"
 # that enter the analysis, and that list lives in its own file rather than here.
 
 DATASETS=(
-    "ds_fm25_2.nc:ds_4subs"
-    "oasis.nc:ds_oasis"
-    "ds000030.nc:ds_000030:ds000030_subjects.txt"
+    "ds_fm25_2.nc:4subs"
+    "oasis.nc:OASIS"
+    "ds000030.nc:CNP:CNP_subjects.txt"
 )
 
 for entry in "${DATASETS[@]}"; do

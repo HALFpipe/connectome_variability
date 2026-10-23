@@ -1,6 +1,5 @@
 # ds000030 (CNP) subjects entering the analysis: 38 SCZ + 91 HC = 129.
 # One subject per line; blank lines and everything after a '#' are ignored.
-# The group headings are comments: compute_stats_xarray.py reads a flat list.
 
 # SCZ (n=38)
 sub-50005

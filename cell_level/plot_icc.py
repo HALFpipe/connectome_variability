@@ -4,7 +4,7 @@ Violin plot of 1-ICC distribution across cells, per pipeline.
 Uses pre-computed stats from compute_stats_xarray.py.
 
 Examples:
-    python plot_icc.py --stats-nc results/ds_oasis_stats.nc --all-pipelines
+    python plot_icc.py --stats-nc results/OASIS_stats.nc --all-pipelines
     python plot_icc.py --stats-nc results/ds_fm25_stats.nc --all-pipelines
 """
 

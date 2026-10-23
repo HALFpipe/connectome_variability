@@ -12,6 +12,19 @@ from nilearn import datasets
 FC_VARIABLES = ("functional-connectivity", "functional_connectivity")
 REPETITION_DIMS = ("repetition", "iteration")
 
+# The per-edge variability measures in a statistics file, in the order they are
+# computed.  ``robust_iqr`` and ``robust_std`` are the IQR and the median
+# absolute deviation, each put on the scale of a standard deviation.
+METRICS = ("iqr", "robust_iqr", "std", "robust_std")
+
+# IQR of a standard normal distribution, 2 * Phi^-1(0.75): dividing an IQR by it
+# gives a spread that equals the standard deviation when the data are normal.
+IQR_PER_SIGMA = 1.3489795003921634
+
+# Median absolute deviation of a standard normal distribution, Phi^-1(0.75):
+# dividing a MAD by it (multiplying by 1.4826) does the same for the MAD.
+MAD_PER_SIGMA = 0.6744897501960817
+
 
 def _pick_name(candidates, available, what):
     for name in candidates:
@@ -46,11 +59,16 @@ def read_subject_list(path) -> list[str]:
 
 
 def select_subjects(ds: xr.Dataset, subjects: list[str]) -> xr.Dataset:
-    """Restrict ``ds`` to ``subjects``, in the order given.
+    """Restrict ``ds`` to ``subjects``, keeping the order of the dataset.
 
     Matching ignores the ``sub-`` prefix on either side -- ``ds000030.nc``
     stores ``50005`` where the subject lists write ``sub-50005`` -- and the
     selection itself uses the labels the dataset carries.
+
+    The dataset's order is kept, not the list's: ``ds000030_subjects.txt`` is
+    grouped by diagnosis, and selecting a dask-chunked "subject" dim out of
+    order breaks it into many times as many chunks. That flood of chunks is what
+    brought down the ds000030 run in job 25821777.
 
     A subject that is not in the file is a mismatch between the list and the
     dataset, not something to quietly drop, so it raises.
@@ -64,7 +82,8 @@ def select_subjects(ds: xr.Dataset, subjects: list[str]) -> xr.Dataset:
             f"{missing}. The dataset has {len(available)}, e.g. "
             f"{sorted(str(label) for label in available.values())[:3]}"
         )
-    return ds.sel(subject=[available[subject] for subject in wanted])
+    keep = set(wanted)
+    return ds.sel(subject=[label for key, label in available.items() if key in keep])
 
 
 def load_fm25(filepath="ds_fm25.nc"):
@@ -157,8 +176,8 @@ def stats_to_dataframes(stats_ds, metric="iqr"):
     stats_ds : xr.Dataset
         As returned by ``compute_stats`` or ``load_stats``.
     metric : str
-        ``"iqr"`` or ``"std"`` — selects which variability measure to use
-        as the ``value`` column.
+        One of ``METRICS`` — selects which variability measure to use as the
+        ``value`` column.
 
     Returns
     -------
@@ -169,8 +188,8 @@ def stats_to_dataframes(stats_ds, metric="iqr"):
     import pandas as pd
 
     metric = metric.lower()
-    if metric not in ("iqr", "std"):
-        raise ValueError(f"Unsupported metric '{metric}'. Must be 'iqr' or 'std'.")
+    if metric not in METRICS:
+        raise ValueError(f"Unsupported metric '{metric}'. Must be one of: {METRICS}")
     avg_column = f"avg_{metric}"
 
     var_da = stats_ds[metric]

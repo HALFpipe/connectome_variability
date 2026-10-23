@@ -1,16 +1,17 @@
 """
-Compute pipeline variability statistics (IQR, STD, mean r, median r) from
-xarray connectivity data using vectorised operations. Works for both ds_fm and oasis datasets. 
-All four statistics are computed across the repetition dimension and saved as a
-NetCDF file.
+Compute pipeline variability statistics (IQR, robust IQR, STD, robust STD, mean
+r, median r, 1-ICC) from xarray connectivity data using vectorised operations.
+Works for both ds_fm and oasis datasets. Every statistic is computed across the
+repetition dimension and saved as a NetCDF file.
 
 Examples:
     python compute_stats_xarray.py data/ds_fm25.nc --output-dir results
-    python compute_stats_xarray.py ds_oasis.nc --output-dir results --use-dask --n-workers 8
+    python compute_stats_xarray.py oasis.nc --output-dir results --use-dask --n-workers 8
     python compute_stats_xarray.py ds000030.nc --subjects ds000030_subjects.txt
 """
 
 import argparse
+import os
 import time
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
@@ -18,16 +19,45 @@ from pathlib import Path
 import numpy as np
 import xarray as xr
 
-from utils import REPETITION_DIMS, connectivity_array, read_subject_list, select_subjects
+from utils import (
+    IQR_PER_SIGMA,
+    MAD_PER_SIGMA,
+    REPETITION_DIMS,
+    connectivity_array,
+    read_subject_list,
+    select_subjects,
+)
+THREADS_PER_WORKER = 2
+
 
 def chunks_for(ds):
-    """Dask chunks that keep the repetition dim whole, whatever it is called."""
+    """Dask chunks that keep the repetition dim whole, whatever it is called.
+
+    The other dims stay "auto", which sizes each dask chunk as a whole multiple
+    of the chunks stored on disk. Holding "subject" whole as well leaves too
+    little room along "cell", so the dask chunks split the stored ones there
+    (xarray warns: "The specified chunks separate the stored chunks") and every
+    zlib-compressed chunk of oasis.nc is decompressed four times instead of once.
+    """
     _, rep = connectivity_array(ds)
     return {rep: -1, "subject": "auto", "pipeline": "auto", "cell": "auto"}
 
 
 def _stats_path(output_dir, dataset_name):
     return Path(output_dir) / f"{dataset_name}_stats.nc"
+
+
+def worker_memory_limit(n_workers, headroom=0.8):
+    granted_mib = os.environ.get("SLURM_MEM_PER_NODE")
+    if granted_mib is None:
+        # Off the cluster there is no allocation to divide up; distributed's own
+        # figure already honours a cgroup limit if one is in force.
+        from distributed.system import MEMORY_LIMIT
+
+        granted = MEMORY_LIMIT
+    else:
+        granted = int(granted_mib) * 2**20
+    return int(granted * headroom / n_workers)
 
 
 @contextmanager
@@ -37,13 +67,20 @@ def dask_cluster(n_workers):
 
     cluster = LocalCluster(
         n_workers=n_workers,
-        threads_per_worker=2,
+        threads_per_worker=THREADS_PER_WORKER,
         processes=True,
-        memory_limit="14GiB",
+        memory_limit=worker_memory_limit(n_workers),
+        # Node-local scratch: a spilling worker that writes to /scratch-shared
+        # is slow enough to miss its heartbeats and be killed for it.
+        local_directory=os.environ.get("TMPDIR"),
         dashboard_address="localhost:0",
     )
     client = Client(cluster)
-    print(f"Dask cluster: {n_workers} workers, dashboard: {client.dashboard_link}")
+    print(
+        f"Dask cluster: {n_workers} workers x {THREADS_PER_WORKER} threads, "
+        f"{worker_memory_limit(n_workers) / 2**30:.1f}GiB each, "
+        f"dashboard: {client.dashboard_link}"
+    )
     try:
         yield client
     finally:
@@ -52,7 +89,7 @@ def dask_cluster(n_workers):
 
 
 def compute_stats(ds):
-    """Compute variability IQR, STD, mean r, median r, and 1-ICC."""
+    """Compute variability IQR, robust IQR, STD, robust STD, mean r, median r, and 1-ICC."""
     # Resolved rather than hard-coded so the small four-subject files, which
     # spell these "functional_connectivity" and "iteration", go through exactly
     # the same code path as the large ones.
@@ -64,6 +101,9 @@ def compute_stats(ds):
     quantiles = fc.quantile([0.25, 0.5, 0.75], dim=rep)
     iqr = quantiles.sel(quantile=0.75, drop=True) - quantiles.sel(quantile=0.25, drop=True)
     median_r = quantiles.sel(quantile=0.5, drop=True)
+
+    # Median absolute deviation from that median
+    mad = abs(fc - median_r).quantile(0.5, dim=rep).drop_vars("quantile")
 
     # 1 - ICC ≈ Var(repetitions) / Var(total), computed on Fisher z-transformed correlations
     fc_z = np.arctanh(fc.clip(-0.9999, 0.9999))
@@ -78,7 +118,13 @@ def compute_stats(ds):
 
     stats = xr.Dataset({
         "iqr": iqr,
-        "std": fc.std(dim=rep, skipna=True),
+        # The IQR on the scale of a standard deviation: equal to the STD for
+        # normally distributed repetitions, and unmoved by a few outlying ones.
+        "robust_iqr": iqr / IQR_PER_SIGMA,
+        "std":fc.std(dim=rep, skipna=True),
+        # The MAD on the same scale (1.4826 x MAD): the usual robust estimate
+        # of the STD, and less swayed by outliers still than the robust IQR.
+        "robust_std": mad / MAD_PER_SIGMA,
         "mean_r": fc.mean(dim=rep, skipna=True),
         "median_r": median_r,
         "one_minus_icc": one_minus_icc,
@@ -172,7 +218,9 @@ def main():
     output_path = save_stats(stats_ds, args.output_dir, dataset_name)
 
     # --- Sanity checks ---
-    expected_vars = {"iqr", "std", "mean_r", "median_r", "one_minus_icc"}
+    expected_vars = {
+        "iqr", "robust_iqr", "std", "robust_std", "mean_r", "median_r", "one_minus_icc",
+    }
     actual_vars = set(stats_ds.data_vars)
     assert expected_vars == actual_vars, (
         f"Expected variables {expected_vars}, got {actual_vars}"
