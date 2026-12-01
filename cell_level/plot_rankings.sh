@@ -31,12 +31,12 @@ python -u plot_rankings.py \
     --stats-nc "${OASIS_STATS_NC}" \
     --metric iqr \
     --plot-dir "${PLOT_DIR}" \
-    --figures steps \
     --raw-nc "${OASIS_RAW_NC}" \
     --steps-pipeline icaAroma \
     --steps-target 0.1 \
     --steps-stats-nc "${FOURSUBS_STATS_NC}" "${STATS_NC}" "${OASIS_STATS_NC}" \
-    --order-by OASIS
+    --dataset-name OASIS-3 \
+    --order-by OASIS-3
 
 
 # Fig. 2 : axis capped at 2, the largest an IQR of r can be, so the
@@ -45,10 +45,10 @@ python -u plot_rankings.py \
     --stats-nc "${OASIS_STATS_NC}" \
     --metric iqr \
     --plot-dir "${PLOT_DIR}" \
-    --figures steps \
     --raw-nc "${OASIS_RAW_NC}" \
     --steps-pipeline icaAroma \
     --steps-extreme \
     --xlim 2 \
     --steps-stats-nc "${FOURSUBS_STATS_NC}" "${STATS_NC}" "${OASIS_STATS_NC}" \
-    --order-by OASIS
+    --dataset-name OASIS-3 \
+    --order-by OASIS-3

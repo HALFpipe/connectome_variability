@@ -27,7 +27,7 @@ mkdir --parents "${OUTPUT_DIR}"
 
 DATASETS=(
     "ds_fm25_2.nc:4subs"
-    "oasis.nc:OASIS"
+    "oasis.nc:OASIS-3"
     "ds000030.nc:CNP:CNP_subjects.txt"
 )
 
