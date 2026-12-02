@@ -1,0 +1,5 @@
+[submodule "repetition-quality-control"]
+	path = repetition-quality-control
+	url = https://github.com/HippocampusGirl/connectome-variability-repetition-quality-control.git
+	datalad-id = 79f58773-b57c-45ec-a8fb-54f49ac9dab8
+	datalad-url = https://github.com/HippocampusGirl/connectome-variability-repetition-quality-control.git
