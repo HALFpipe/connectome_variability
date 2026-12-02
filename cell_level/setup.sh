@@ -6,7 +6,7 @@ set -x
 
 SCRATCH="/scratch-shared/${USER}"
 PROJECT="/gpfs/work5/0/prjs1434/case-control-comparison"
-REPO_URL="git@github.com:HALFpipe/connectome_variability.git"
+REPO_URL="https://github.com/HALFpipe/connectome_variability.git"
 REPO_DIR="${SCRATCH}/connectome_variability"
 BRANCH="${BRANCH:-main}"
 
@@ -42,6 +42,8 @@ SCRIPTS=(
     plot_icc.sh
     plot_rankings.sh
     CNP_subjects.txt
+    exclusions-ds000030.tsv
+    exclusions-oasis.tsv
 )
 
 for script in "${SCRIPTS[@]}"; do

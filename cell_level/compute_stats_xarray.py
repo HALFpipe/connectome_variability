@@ -8,6 +8,8 @@ Examples:
     python compute_stats_xarray.py data/ds_fm25.nc --output-dir results
     python compute_stats_xarray.py oasis.nc --output-dir results --use-dask --n-workers 8
     python compute_stats_xarray.py ds000030.nc --subjects ds000030_subjects.txt
+    python compute_stats_xarray.py oasis.nc --exclusions exclusions-oasis.tsv \
+        --output-dir results_qc
 """
 
 import argparse
@@ -24,6 +26,8 @@ from utils import (
     MAD_PER_SIGMA,
     REPETITION_DIMS,
     connectivity_array,
+    exclude_repetitions,
+    read_exclusions,
     read_subject_list,
     select_subjects,
 )
@@ -138,6 +142,23 @@ def compute_stats(ds):
 
     return stats
 
+def report_exclusions(exclusions, ds, path):
+    """Say how many repetitions were left out, and whom it leaves with none.
+
+    A subject left with no repetitions gets NaN statistics, which every later
+    step skips: it drops out of the analysis without anything else saying so.
+    """
+    fc, rep = connectivity_array(ds)
+    n_repetitions = fc.sizes[rep]
+    n_excluded = sum(len(set(positions)) for positions in exclusions.values())
+    print(f"Excluding {n_excluded} repetitions of {len(exclusions)} subjects "
+          f"listed in {path}")
+    emptied = [subject for subject, positions in exclusions.items()
+               if len(set(positions)) == n_repetitions]
+    if emptied:
+        print(f"  every repetition of {emptied} is excluded, so they drop out")
+
+
 def save_stats(stats_ds, output_dir, dataset_name):
     """Save statistics Dataset to NetCDF."""
     output_dir = Path(output_dir)
@@ -172,6 +193,10 @@ def parse_args():
     parser.add_argument("--subjects", type=Path, default=None,
                         help="Text file of subject IDs, one per line, to restrict the "
                              "statistics to (default: every subject in the input)")
+    parser.add_argument("--exclusions", type=Path, default=None,
+                        help="TSV of (subject, repetition) pairs to leave out of "
+                             "the statistics, repetitions counted from 1 "
+                             "(default: every repetition)")
     parser.add_argument("--use-dask", action="store_true",
                         help="Use Dask for out-of-core computation (for large datasets)")
     parser.add_argument("--n-workers", type=int, default=4,
@@ -191,6 +216,7 @@ def main():
     # Read before the cluster starts, so a missing or misspelt list fails now
     # rather than after eight workers have come up.
     wanted_subjects = read_subject_list(args.subjects) if args.subjects else None
+    exclusions = read_exclusions(args.exclusions) if args.exclusions else None
 
     print(f"Loading dataset from {input_path}")
 
@@ -202,6 +228,12 @@ def main():
             chunks = chunks_for(ds)
             ds.close()
             ds = xr.open_dataset(input_path, chunks=chunks)
+
+        # Before the subjects are selected, so a subject the list names but
+        # the file lacks is caught even when the subject list leaves it out.
+        if exclusions is not None:
+            ds = exclude_repetitions(ds, exclusions)
+            report_exclusions(exclusions, ds, args.exclusions)
 
         if wanted_subjects is not None:
             ds = select_subjects(ds, wanted_subjects)
@@ -215,6 +247,9 @@ def main():
         ds.close()
 
     # The cluster is down here; everything below runs on in-memory arrays.
+    # Recorded in the file, so statistics with and without exclusions can be
+    # told apart wherever they end up.
+    stats_ds.attrs["exclusions"] = args.exclusions.name if args.exclusions else "none"
     output_path = save_stats(stats_ds, args.output_dir, dataset_name)
 
     # --- Sanity checks ---

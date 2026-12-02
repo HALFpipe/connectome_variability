@@ -34,6 +34,7 @@ from utils import (
     MAD_PER_SIGMA,
     METRICS,
     connectivity_array,
+    read_exclusions,
 )
 
 # A metric's name in filenames (short, as in ``all_rIQRsteps.png``), on the
@@ -372,7 +373,8 @@ def _extreme_edge(stats_ds, metric, pipeline):
 @plt.rc_context(STEPS_RC)
 def plot_ranks_steps(stats_by_dataset, raw_ds, cell, dataset, pipeline, order_by,
                      subject=None, metric="iqr", output_dir="plots",
-                     xlim=DEFAULT_XLIM, target_value=None, extreme=False):
+                     xlim=DEFAULT_XLIM, target_value=None, extreme=False,
+                     exclusions=None):
     """Build the multi-dataset ranking up one dimension at a time.
 
     For *pipeline* of *dataset* (a key of *stats_by_dataset*):
@@ -390,7 +392,9 @@ def plot_ranks_steps(stats_by_dataset, raw_ds, cell, dataset, pipeline, order_by
     metric is nearest *target_value*, or, with *extreme*, the largest metric
     of the pipeline, which also picks *subject* (otherwise the first); give
     exactly one.  A's value is read from the statistics and checked against
-    the raw repetitions.  Returns the figure.
+    the raw repetitions, less those *exclusions* (from ``read_exclusions``)
+    leaves out of the participant, as compute_stats left them out of the
+    statistics.  Returns the figure.
     """
     metric_short = METRIC_SHORT_NAMES[metric]
     axis_name = METRIC_AXIS_NAMES[metric]
@@ -459,6 +463,10 @@ def plot_ranks_steps(stats_by_dataset, raw_ds, cell, dataset, pipeline, order_by
     edge, edge_label = select_edge(raw_ds, cell)
     print(f"  example edge {cell!r} -> {edge_label}")
     repetitions = edge.sel(pipeline=pipeline).isel(subject=raw_subject).values
+    excluded = sorted(set((exclusions or {}).get(str(subject).removeprefix("sub-"), [])))
+    if excluded:
+        print(f"  leaving out {len(excluded)} excluded repetitions of {subject}")
+    repetitions = np.delete(repetitions, excluded)
     repetitions = repetitions[~np.isnan(repetitions)]
     if repetitions.size == 0:
         raise ValueError(f"{subject} has no repetitions of {edge_label} under {pipeline}.")
@@ -605,6 +613,11 @@ def plot_ranks_steps(stats_by_dataset, raw_ds, cell, dataset, pipeline, order_by
         f"panels A-C: {dataset}, {pipeline}, participant {subject}",
         f"connection: {edge_label}",
         f"value: {value:.4f}",
+        f"repetitions in panel A: {repetitions.size} ({len(excluded)} excluded)",
+        "exclusions in the statistics: " + ", ".join(
+            f"{label} {ds.attrs.get('exclusions', 'unrecorded')}"
+            for label, ds in stats_by_dataset.items()
+        ),
         f"panel D: {', '.join(profiles_by_dataset)} (rows ranked by {order_by})",
         "",
         "Per pipeline and dataset, over every connection of every participant.",
@@ -685,6 +698,11 @@ def parse_args():
                              "pipeline over every participant and connection, "
                              "which also settles whom panels A and B are of, so "
                              "it cannot be combined with --steps-subject")
+    parser.add_argument("--exclusions", type=Path, default=None,
+                        help="TSV of (subject, repetition) pairs of the --raw-nc "
+                             "dataset to leave out of panel A: the file given "
+                             "to compute_stats_xarray.py for --stats-nc "
+                             "(default: every repetition)")
     parser.add_argument("--steps-stats-nc", type=Path, nargs="+", default=None,
                         metavar="STATS_NC",
                         help="Stats files drawn in panel D, in the order they "
@@ -711,6 +729,8 @@ def main():
             "--steps-extreme picks the participant as well, so it cannot be "
             f"combined with --steps-subject {args.steps_subject}."
         )
+
+    exclusions = read_exclusions(args.exclusions) if args.exclusions else None
 
     dataset_name = args.dataset_name or dataset_label(stats_nc)
     print(f"Loading pre-computed stats from {stats_nc}")
@@ -759,6 +779,7 @@ def main():
         metric=args.metric, output_dir=args.plot_dir, xlim=args.xlim,
         target_value=args.steps_target,
         extreme=args.steps_extreme,
+        exclusions=exclusions,
     )
 
     print("Done.")

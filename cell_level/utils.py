@@ -1,4 +1,5 @@
 import numpy as np
+import pandas as pd
 import re
 import xarray as xr
 from itertools import chain
@@ -84,6 +85,67 @@ def select_subjects(ds: xr.Dataset, subjects: list[str]) -> xr.Dataset:
         )
     keep = set(wanted)
     return ds.sel(subject=[label for key, label in available.items() if key in keep])
+
+
+def read_exclusions(path) -> dict[str, list[int]]:
+    """Repetitions to leave out, as ``{subject: [position, ...]}``.
+
+    The file is a TSV with a ``subject`` and a ``repetition`` column, one row
+    per excluded repetition -- see ``exclusions-oasis.tsv``.  Subjects are
+    keyed without the ``sub-`` prefix, as in ``select_subjects``.
+
+    ASSUMPTION, not yet confirmed: ``repetition`` counts from 1 in the order
+    rorqual-scripts/make_xarray.py stacks each subject's runs (by job ID,
+    then by the archive's last-modified time), so repetition N is position
+    N - 1 along the repetition dim, which carries no labels of its own.  If
+    the lists were numbered any other way, the ``- 1`` below is what changes.
+    """
+    table = pd.read_table(path, dtype={"subject": str})
+    if list(table.columns) != ["subject", "repetition"]:
+        raise ValueError(
+            f"{path} should have the columns ['subject', 'repetition'], "
+            f"not {list(table.columns)}"
+        )
+    if (table["repetition"] < 1).any():
+        raise ValueError(f"{path} has repetitions below 1, but they count from 1.")
+
+    exclusions: dict[str, list[int]] = {}
+    for subject, repetition in table.itertuples(index=False):
+        position = int(repetition) - 1
+        exclusions.setdefault(subject.removeprefix("sub-"), []).append(position)
+    return exclusions
+
+
+def exclude_repetitions(ds: xr.Dataset, exclusions: dict[str, list[int]]) -> xr.Dataset:
+    """``ds`` with the excluded repetitions of its connectivity set to NaN.
+
+    Set to NaN rather than dropped: each subject loses different repetitions,
+    and every statistic compute_stats takes skips NaNs.  Stays lazy on a
+    dask-backed dataset.  A subject the list names but the dataset lacks is a
+    mismatch between the two, so it raises, as in ``select_subjects``.
+    """
+    fc, rep = connectivity_array(ds)
+    n_repetitions = fc.sizes[rep]
+    subjects = [str(label).removeprefix("sub-") for label in ds.subject.values]
+
+    missing = [subject for subject in exclusions if subject not in subjects]
+    if missing:
+        raise KeyError(
+            f"{len(missing)} subjects with exclusions are not in the dataset: {missing}"
+        )
+
+    keep = np.ones((len(subjects), n_repetitions), dtype=bool)
+    for subject, positions in exclusions.items():
+        beyond = [position + 1 for position in positions if position >= n_repetitions]
+        if beyond:
+            raise ValueError(
+                f"Subject {subject} has exclusions {beyond}, but the dataset "
+                f"holds only {n_repetitions} repetitions."
+            )
+        keep[subjects.index(subject), positions] = False
+
+    keep = xr.DataArray(keep, dims=("subject", rep), coords={"subject": ds.subject})
+    return ds.assign({fc.name: fc.where(keep)})
 
 
 def load_fm25(filepath="ds_fm25.nc"):
